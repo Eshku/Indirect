@@ -3,9 +3,8 @@ const { ecs } = engine.getManagers()
 
 import { getQuery, getComponentData, getMaskId, createScratchBuffer, getIndicesFromMask } from '@core/systemAPI.js'
 
-const { playerTag, enemyTag, position, movementIntent, aiParameters, circleCollider } = ecs.getComponentIDs()
-
-const { lifecycleState } = ecs.getComponentIDs()
+const { playerTag, enemyTag, position, movementIntent, aiParameters, circleCollider, lifecycleState } =
+	ecs.getComponentIDs()
 
 /**
  * A high-performance AI task that creates a dynamic, non-clumping enemy swarm.
@@ -25,14 +24,16 @@ const { lifecycleState } = ecs.getComponentIDs()
  * natural "ring of threat".
  */
 
-let enemyQuery = getQuery({
+const enemyQuery = getQuery({
 	with: [enemyTag, position, movementIntent, aiParameters, lifecycleState],
 })
-let playerQuery = getQuery({
+
+const playerQuery = getQuery({
 	with: [playerTag, position],
 })
-let isActiveMaskId = getMaskId('isActive')
-let scratchBuffer = createScratchBuffer()
+
+const isActiveMaskId = getMaskId('isActive')
+const scratchBuffer = createScratchBuffer()
 let stopDistance = 0
 
 ecs.registerTask({
