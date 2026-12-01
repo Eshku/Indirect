@@ -1,5 +1,6 @@
 const { eventEmitter } = await import(`@core/Classes/EventEmitter.js`)
 const { kernelRegistry } = await import(`@managers/SystemManager/KernelRegistry.js`)
+const { engineConfig } = await import(`../../../engineConfig.js`)
 
 /**
  * Manages a pool of Web Workers for parallel job execution.
@@ -59,10 +60,15 @@ export class WorkerManager {
 	}
 
 	async init() {
-		const hardwareConcurrency = navigator.hardwareConcurrency || 4
+		const reservedThreads =
+			engineConfig.reservedThreads !== null && engineConfig.reservedThreads !== undefined
+				? Math.floor(engineConfig.reservedThreads)
+				: 1
 
-		// Leave one core for the main thread, renderer, etc.
-		this.workerCount = Math.max(1, hardwareConcurrency - 1)
+		const hardwareConcurrency = navigator.hardwareConcurrency || 4
+		// Don't allocate X workers — instead leave N threads unreserved for
+		// any user-space use (main thread, renderer, OS, physics, offloading).
+		this.workerCount = Math.max(1, hardwareConcurrency - reservedThreads)
 		this.totalThreads = this.workerCount + 1 // Main thread + workers
 
 		this.addInitialResource('totalThreads', this.totalThreads)
@@ -160,10 +166,10 @@ export class WorkerManager {
 	 * Gathers and broadcasts the initial static context for all parallel systems.
 	 * This is called once after all systems have been instantiated.
 	 */
-	broadcastInitialSystemContexts() {
-		// Get the pre-compiled context object from the SystemManager, which is the source of truth.
-		const allContexts = this.systemManager.getSystemContexts()
-		this.broadcast('init-contexts', { systemContexts: allContexts })
+	broadcastInitialTaskContexts() {
+		// Get the pre-compiled, flat per-task context map from the SystemManager.
+		const taskContexts = this.systemManager.getTaskContexts()
+		this.broadcast('init-contexts', { taskContexts })
 	}
 
 	/**

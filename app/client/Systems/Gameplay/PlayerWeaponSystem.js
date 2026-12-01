@@ -1,6 +1,22 @@
 const { engine } = await import(`@client/Engine.js`)
 const { ecs } = engine.getManagers()
 
+import {
+	getQuery,
+	getComponentData,
+	getEntities,
+	getMaskId,
+	createScratchBuffer,
+	getIndicesFromMask,
+	getEntityLocation,
+	clearBit,
+	setBit,
+	enableComponentById,
+	markEntitiesDirtyById,
+	compile,
+	instantiate,
+} from '@core/systemAPI.js'
+
 const {
 	playerTag,
 	shootingIntent,
@@ -24,91 +40,90 @@ const {
 } = ecs.getComponentIDs()
 
 const LIFECYCLE = ecs.getConstantsForProperty(lifecycleState, 'state')
+const PROJECTILE_SPAWN_OFFSET = 64 // Half the projectile's depth (128/2) to spawn it at the player's edge.
 
 /**
  * Handles the player's firing action.
  * It reads the shooting intent, checks for cooldown, and creates a new projectile
  * entity that moves towards the cursor.
  */
-export class PlayerWeaponSystem {
-	static dependencies = {
-		update: {
-			reads: [
-				// Player components
-				shootingIntent,
-				playerWeaponStats,
-				position,
-				weaponCooldown, // Reads the timer
-				// Other entities
-				cursorTag,
-				lifecycleState, // For pooled orbs
-			],
-			writes: [weaponCooldown], // Writes to the cooldown timer
-		},
-	}
 
-	init() {
-		// Query for the player and all components we need to read.
-		this.playerQuery = this.getQuery({
-			with: [playerTag, shootingIntent, playerWeaponStats, weaponCooldown, position],
-		})
+const playerQuery = getQuery({
+	with: [playerTag, shootingIntent, playerWeaponStats, weaponCooldown, position],
+})
 
-		// Query for projectiles in the pool.
-		this.pooledProjectileQuery = this.getQuery({
-			with: [playerProjectile, lifecycleState],
-		})
+const pooledProjectileQuery = getQuery({
+	with: [playerProjectile, lifecycleState],
+})
 
-		// Query for the cursor singleton.
-		this.cursorQuery = this.getQuery({
-			with: [cursorTag, position],
-		})
+const cursorQuery = getQuery({
+	with: [cursorTag, position],
+})
 
-		this.isPooledMaskId = this.getMaskId('isPooled')
-		this.isActiveMaskId = this.getMaskId('isActive')
-		this.scratchBuffer = this.createScratchBuffer()
+let isPooledMaskId = getMaskId('isPooled')
+let isActiveMaskId = getMaskId('isActive')
+let scratchBuffer = createScratchBuffer()
 
-		// Cache singleton IDs for fast access in update().
-		this.playerId = this.playerQuery.getSingleEntity()
-		this.cursorId = this.cursorQuery.getSingleEntity()
+let playerId = 0n
+let cursorId = 0n
+// -- pre-compiled payload --
+let projectilePayload = null
+let projectileMutators = null
+
+ecs.registerTask({
+	name: 'PlayerWeapon Init',
+	frequency: 'init',
+	type: 'main_thread',
+	function: () => {
+		// Cache IDs
+		playerId = playerQuery.getSingleEntity()
+		cursorId = cursorQuery.getSingleEntity()
 
 		// Pre-compile full projectile entity for maximum creation performance.
 		// We will use mutators to set dynamic values (position, velocity, owner) at fire time.
-		this.projectilePayload = this.compile('slashingArc')
-		this.projectileMutators = this.projectilePayload.buffers
-	}
+		projectilePayload = compile('slashingArc')
+		projectileMutators = projectilePayload.buffers
+	},
+})
 
-	update() {
+ecs.registerTask({
+	name: 'PlayerWeapon',
+	frequency: 'logic',
+	type: 'main_thread',
+	reads: [shootingIntent, playerWeaponStats, position, weaponCooldown, cursorTag, lifecycleState],
+	writes: [weaponCooldown],
+	function: () => {
 		let intentValue, cooldownTimer, playerX, playerY, playerStats, cursorX, cursorY
 
-		const playerChunkIds = this.playerQuery.getChunks()
+		const playerChunkIds = playerQuery.getChunks()
 
 		const playerChunkId = playerChunkIds[0]
 		// player is guarantied to be present.
 
-		const shootingIntents = this.getComponentData(playerChunkId, shootingIntent)
-		const cooldowns = this.getComponentData(playerChunkId, weaponCooldown)
-		const positions = this.getComponentData(playerChunkId, position)
+		const shootingIntents = getComponentData(playerChunkId, shootingIntent)
+		const cooldowns = getComponentData(playerChunkId, weaponCooldown)
+		const positions = getComponentData(playerChunkId, position)
 		intentValue = shootingIntents.shootingIntent[0]
 		cooldownTimer = cooldowns.timer[0]
 		playerX = positions.x[0]
 		playerY = positions.y[0]
-		playerStats = this.getComponentData(playerChunkId, playerWeaponStats) // Keep SoA object for multiple property access
+		playerStats = getComponentData(playerChunkId, playerWeaponStats) // Keep SoA object for multiple property access
 
 		// Check for intent and if cooldown is ready.
 		if (intentValue !== 1 || cooldownTimer > 0) {
 			return
 		}
 
-		const cursorChunkIds = this.cursorQuery.getChunks()
+		const cursorChunkIds = cursorQuery.getChunks()
 		const cursorChunkId = cursorChunkIds[0]
 		// cursor is guarantied to be present.
 
-		const cursorPositions = this.getComponentData(cursorChunkId, position)
+		const cursorPositions = getComponentData(cursorChunkId, position)
 		cursorX = cursorPositions.x[0]
 		cursorY = cursorPositions.y[0]
 
 		const fireData = {
-			playerId: this.playerId,
+			playerId: playerId,
 			playerX: playerX,
 			playerY: playerY,
 			cursorX: cursorX,
@@ -137,86 +152,78 @@ export class PlayerWeaponSystem {
 		// The slash rotation should be perpendicular to the aim direction. We add 90 degrees (PI/2 radians).
 		fireData.angle = aimAngle + Math.PI / 2
 
-		const PROJECTILE_SPAWN_OFFSET = 64 // Half the projectile's depth (128/2) to spawn it at the player's edge.
 		fireData.spawnX = fireData.playerX + fireData.normFireX * PROJECTILE_SPAWN_OFFSET
 		fireData.spawnY = fireData.playerY + fireData.normFireY * PROJECTILE_SPAWN_OFFSET
 
 		fireData.finalSpeed = fireData.baseProjectileSpeed
 
-		const availablePooledProjectile = this.findAvailableProjectile()
+		const availablePooledProjectile = findAvailableProjectile()
 
 		if (availablePooledProjectile) {
-			this.reuseProjectile(availablePooledProjectile, fireData)
+			reuseProjectile(availablePooledProjectile, fireData)
 		} else {
-			this.createNewProjectile(fireData)
+			createNewProjectile(fireData)
 		}
 
 		// Reset cooldown using direct writes for better performance and immediate effect.
 		cooldowns.timer[0] = playerStats.fireRate[0]
-		this.enableComponentById(this.playerId, weaponCooldown)
-	}
+		enableComponentById(playerId, weaponCooldown)
+	},
+})
 
-	findAvailableProjectile() {
-		const chunkIds = this.pooledProjectileQuery.getChunks()
-		for (let i = 0; i < chunkIds.length; i++) {
-			const chunkId = chunkIds[i]
-			const pooledCount = this.getIndicesFromMask(this.isPooledMaskId, chunkId, this.scratchBuffer)
-			if (pooledCount > 0) {
-				// Return the first one we find.
-				const indexInChunk = this.scratchBuffer[0]
-				return this.getEntities(chunkId)[indexInChunk]
-			}
+function findAvailableProjectile() {
+	const chunkIds = pooledProjectileQuery.getChunks()
+	for (let i = 0; i < chunkIds.length; i++) {
+		const chunkId = chunkIds[i]
+		const pooledCount = getIndicesFromMask(isPooledMaskId, chunkId, scratchBuffer)
+		if (pooledCount > 0) {
+			// Return the first one we find.
+			const indexInChunk = scratchBuffer[0]
+			return getEntities(chunkId)[indexInChunk]
 		}
-		return null
 	}
+	return null
+}
 
-	//! pre-allocate all to get rid of branching once we have some idea how many we can have.
+function reuseProjectile(entityId, fireData) {
+	const location = getEntityLocation(entityId)
+	const { chunkId, indexInChunk } = location
 
-	/**
-	 * Resets a pooled projectile for immediate reuse using direct component writes.
-	 * This is more consistent and keeps masks and component data in sync.
-	 */
-	reuseProjectile(entityId, fireData) {
-		const location = this.getEntityLocation(entityId)
-		const { chunkId, indexInChunk } = location
+	clearBit(isPooledMaskId, chunkId, indexInChunk)
+	setBit(isActiveMaskId, chunkId, indexInChunk)
 
-		// --- Direct Writes for Immediate State Reset ---
-		this.clearBit(this.isPooledMaskId, chunkId, indexInChunk)
-		this.setBit(this.isActiveMaskId, chunkId, indexInChunk)
+	getComponentData(chunkId, lifecycleState).state[indexInChunk] = LIFECYCLE.ACTIVE
+	getComponentData(chunkId, visibility).isVisible[indexInChunk] = 1
+	getComponentData(chunkId, distanceTraveled).value[indexInChunk] = 0
+	getComponentData(chunkId, hitHistory).count[indexInChunk] = 0
 
-		this.getComponentData(chunkId, lifecycleState).state[indexInChunk] = LIFECYCLE.ACTIVE
-		this.getComponentData(chunkId, visibility).isVisible[indexInChunk] = 1
-		this.getComponentData(chunkId, distanceTraveled).value[indexInChunk] = 0
-		this.getComponentData(chunkId, hitHistory).count[indexInChunk] = 0
+	const owners = getComponentData(chunkId, owner)
+	owners.entityId[indexInChunk] = fireData.playerId
 
-		const owners = this.getComponentData(chunkId, owner)
-		owners.entityId[indexInChunk] = fireData.playerId
+	const positions = getComponentData(chunkId, position)
+	positions.x[indexInChunk] = fireData.spawnX
+	positions.y[indexInChunk] = fireData.spawnY
 
-		const positions = this.getComponentData(chunkId, position)
-		positions.x[indexInChunk] = fireData.spawnX
-		positions.y[indexInChunk] = fireData.spawnY
+	const velocities = getComponentData(chunkId, velocity)
+	velocities.x[indexInChunk] = fireData.normFireX * fireData.finalSpeed
+	velocities.y[indexInChunk] = fireData.normFireY * fireData.finalSpeed
 
-		const velocities = this.getComponentData(chunkId, velocity)
-		velocities.x[indexInChunk] = fireData.normFireX * fireData.finalSpeed
-		velocities.y[indexInChunk] = fireData.normFireY * fireData.finalSpeed
+	getComponentData(chunkId, rotation).angle[indexInChunk] = fireData.angle
+	getComponentData(chunkId, range).value[indexInChunk] = fireData.projectileRange
+	getComponentData(chunkId, damage).value[indexInChunk] = fireData.projectileDamage
 
-		this.getComponentData(chunkId, rotation).angle[indexInChunk] = fireData.angle
-		this.getComponentData(chunkId, range).value[indexInChunk] = fireData.projectileRange
-		this.getComponentData(chunkId, damage).value[indexInChunk] = fireData.projectileDamage
+	markEntitiesDirtyById(entityId, [lifecycleState, visibility])
+}
 
-		this.markEntitiesDirtyById(entityId, [lifecycleState, visibility])
-	}
+function createNewProjectile(fireData) {
+	projectileMutators.owner.entityId[0] = fireData.playerId
+	projectileMutators.position.x[0] = fireData.spawnX
+	projectileMutators.position.y[0] = fireData.spawnY
+	projectileMutators.velocity.x[0] = fireData.normFireX * fireData.finalSpeed
+	projectileMutators.velocity.y[0] = fireData.normFireY * fireData.finalSpeed
+	projectileMutators.rotation.angle[0] = fireData.angle
+	projectileMutators.range.value[0] = fireData.projectileRange
+	projectileMutators.damage.value[0] = fireData.projectileDamage
 
-	createNewProjectile(fireData) {
-		this.projectileMutators.owner.entityId[0] = fireData.playerId
-		this.projectileMutators.position.x[0] = fireData.spawnX
-		this.projectileMutators.position.y[0] = fireData.spawnY
-		this.projectileMutators.velocity.x[0] = fireData.normFireX * fireData.finalSpeed
-		this.projectileMutators.velocity.y[0] = fireData.normFireY * fireData.finalSpeed
-		this.projectileMutators.rotation.angle[0] = fireData.angle
-		this.projectileMutators.range.value[0] = fireData.projectileRange
-		this.projectileMutators.damage.value[0] = fireData.projectileDamage
-
-		this.instantiate(this.projectilePayload, 1)
-	}
+	instantiate(projectilePayload, 1)
 }

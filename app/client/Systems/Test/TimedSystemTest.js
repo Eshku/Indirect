@@ -1,28 +1,28 @@
+const { engine } = await import(`@client/Engine.js`)
+const { ecs } = engine.getManagers()
+
 /**
- * A simple system to test that numeric (timed) frequencies are working correctly.
- * It should log a message to the console at its configured interval.
+ * TimedSystemTest — verifies that numeric (timed) frequencies work.
+ *
  */
-export class TimedSystemTest {
-	constructor() {
-		// No setup needed for this simple test.
-		this.lastRunTick = -1
-	}
 
-	init() {
-		console.log('[TimedSystemTest] Initialized. Will run at its configured frequency.')
-	}
+// Module-scope state (was `this.lastRunTick`).
+let lastRunTick = -1
 
-	update({ deltaTime, currentVersion, lastVersion }) {
+// --- Timed work task: runs at 1 update/second, logs the current version ---
+ecs.registerTask({
+	name: 'TimedSystemTest Tick',
+	frequency: 1,
+	type: 'main_thread',
+	function: ({ deltaTime, currentVersion }) => {
 		// Avoid logging on the very first frame if it happens to run.
-		if (this.lastRunTick === currentVersion) return
+		if (lastRunTick === currentVersion) return
 
 		console.log(
 			`%c[TimedSystemTest] Update called at version: ${currentVersion}. (DeltaTime since last run: ${deltaTime.toFixed(4)}s)`,
-			'color: yellow'
+			'color: yellow',
 		)
 
-		this.lastRunTick = currentVersion
-	}
-
-	destroy() {}
-}
+		lastRunTick = currentVersion
+	},
+})

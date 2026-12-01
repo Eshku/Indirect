@@ -2,6 +2,10 @@
 <html>
 	<head>
 		<meta charset="UTF-8" />
+		<meta
+			http-equiv="Content-Security-Policy"
+			content="default-src 'self'; script-src 'self' node: 'unsafe-inline' 'unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; worker-src 'self' blob:"
+		/>
 
 		<script type="importmap">
 			{
@@ -34,7 +38,7 @@
 		 or expose node modules to client so it can load them directly
 		 bypassing electron bridge overhead for function calls -->
 
-		<script src="./../../node_modules/pixi.js/dist/pixi.min.js"></script>
+		<script src="node://pixi.js/dist/pixi.min.js"></script>
 
 		<script>
 

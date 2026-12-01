@@ -1,7 +1,21 @@
 const { engine } = await import(`@client/Engine.js`)
 const { ecs } = engine.getManagers()
 
-const { enemyTag, playerTag, position, lifecycleState, threatCost, spawnDirector, visibility, tint } = ecs.getComponentIDs()
+import {
+	getQuery,
+	getComponentData,
+	getChunkSize,
+	getMaskId,
+	createScratchBuffer,
+	getIndicesFromMask,
+	clearBit,
+	setBit,
+	markEntityDirty,
+	markComponentDirty,
+} from '@core/systemAPI.js'
+
+const { enemyTag, playerTag, position, lifecycleState, threatCost, spawnDirector, visibility, tint } =
+	ecs.getComponentIDs()
 
 const LIFECYCLE = ecs.getConstantsForProperty(lifecycleState, 'state')
 
@@ -16,41 +30,45 @@ const CULLING_DISTANCE_SQ = CULLING_DISTANCE * CULLING_DISTANCE
  * entities, saving resources. Culled enemies have their threat cost
  * refunded to the SpawnDirector.
  */
-export class OffscreenCleanupSystem {
-	static dependencies = {
-		// This system modifies the director's budget and marks entities for pooling.
-		update: {
-			reads: [position, threatCost, spawnDirector],
-			writes: [lifecycleState, spawnDirector, visibility, tint],
-		},
-	}
 
-	init() {
-		// Query for all active enemies that have a threat cost.
-		this.enemyQuery = this.getQuery({
-			with: [enemyTag, position, threatCost, lifecycleState, visibility, tint],
-		})
+const enemyQuery = getQuery({
+	with: [enemyTag, position, threatCost, lifecycleState, visibility, tint],
+})
 
-		// Singleton queries for the player and the director.
-		this.playerQuery = this.getQuery({ with: [playerTag, position] })
-		this.directorQuery = this.getQuery({ with: [spawnDirector] })
+const playerQuery = getQuery({ with: [playerTag, position] })
+const directorQuery = getQuery({ with: [spawnDirector] })
 
-		this.playerId = this.playerQuery.getSingleEntity()
-		this.directorId = this.directorQuery.getSingleEntity()
+let isActiveMaskId = getMaskId('isActive')
+let isDeadMaskId = getMaskId('isDead')
+let scratchBuffer = createScratchBuffer()
 
-		this.isActiveMaskId = this.getMaskId('isActive')
-		this.isDeadMaskId = this.getMaskId('isDead')
-		this.scratchBuffer = this.createScratchBuffer()
-	}
+let playerId = 0n
+let directorId = 0n
 
-	update() {
+ecs.registerTask({
+	name: 'OffscreenCleanup Init',
+	frequency: 'init',
+	type: 'main_thread',
+	function: () => {
+		playerId = playerQuery.getSingleEntity()
+		directorId = directorQuery.getSingleEntity()
+	},
+})
+
+ecs.registerTask({
+	name: 'OffscreenCleanup',
+	frequency: 1,
+	type: 'main_thread',
+	reads: [position, threatCost, spawnDirector],
+	writes: [lifecycleState, spawnDirector, visibility, tint],
+	function: () => {
 		let playerX = 0
 		let playerY = 0
-		const playerChunkIds = this.playerQuery.getChunks()
+		const playerChunkIds = playerQuery.getChunks()
 		if (playerChunkIds.length > 0) {
 			const playerChunkId = playerChunkIds[0]
-			if (this.getChunkSize(playerChunkId) > 0) {
-				const playerPositions = this.getComponentData(playerChunkId, position)
+			if (getChunkSize(playerChunkId) > 0) {
+				const playerPositions = getComponentData(playerChunkId, position)
 				playerX = playerPositions.x[0]
 				playerY = playerPositions.y[0]
 			}
@@ -58,19 +76,19 @@ export class OffscreenCleanupSystem {
 
 		let totalRefund = 0
 
-		const enemyChunkIds = this.enemyQuery.getChunks()
+		const enemyChunkIds = enemyQuery.getChunks()
 		for (let i = 0; i < enemyChunkIds.length; i++) {
 			const chunkId = enemyChunkIds[i]
-			const positions = this.getComponentData(chunkId, position)
-			const costs = this.getComponentData(chunkId, threatCost)
-			const states = this.getComponentData(chunkId, lifecycleState)
-			const visibilities = this.getComponentData(chunkId, visibility)
-			const tints = this.getComponentData(chunkId, tint)
+			const positions = getComponentData(chunkId, position)
+			const costs = getComponentData(chunkId, threatCost)
+			const states = getComponentData(chunkId, lifecycleState)
+			const visibilities = getComponentData(chunkId, visibility)
+			const tints = getComponentData(chunkId, tint)
 			let wasChunkModified = false
 
-			const activeCount = this.getIndicesFromMask(this.isActiveMaskId, chunkId, this.scratchBuffer)
+			const activeCount = getIndicesFromMask(isActiveMaskId, chunkId, scratchBuffer)
 			for (let j = 0; j < activeCount; j++) {
-				const indexInChunk = this.scratchBuffer[j]
+				const indexInChunk = scratchBuffer[j]
 
 				const dx = positions.x[indexInChunk] - playerX
 				const dy = positions.y[indexInChunk] - playerY
@@ -79,8 +97,8 @@ export class OffscreenCleanupSystem {
 				if (distSq > CULLING_DISTANCE_SQ) {
 					totalRefund += costs.value[indexInChunk]
 					// Instantly mark for pooling, make invisible, and reset tint.
-					this.clearBit(this.isActiveMaskId, chunkId, indexInChunk)
-					this.setBit(this.isDeadMaskId, chunkId, indexInChunk)
+					clearBit(isActiveMaskId, chunkId, indexInChunk)
+					setBit(isDeadMaskId, chunkId, indexInChunk)
 					states.state[indexInChunk] = LIFECYCLE.DEAD
 					visibilities.isVisible[indexInChunk] = 0
 					tints.r[indexInChunk] = 1.0
@@ -88,28 +106,28 @@ export class OffscreenCleanupSystem {
 					tints.b[indexInChunk] = 1.0
 					tints.a[indexInChunk] = 1.0
 					// Mark the specific entity as dirty for narrow-phase checks.
-					this.markEntityDirty(chunkId, indexInChunk, lifecycleState)
-					this.markEntityDirty(chunkId, indexInChunk, visibility)
-					this.markEntityDirty(chunkId, indexInChunk, tint)
+					markEntityDirty(chunkId, indexInChunk, lifecycleState)
+					markEntityDirty(chunkId, indexInChunk, visibility)
+					markEntityDirty(chunkId, indexInChunk, tint)
 					wasChunkModified = true
 				}
 			}
 			// If any entity in this chunk had its lifecycle state changed, we must perform a
 			// broad-phase dirty mark so that reactive systems like PoolingSystem will process this chunk.
 			if (wasChunkModified) {
-				this.markComponentDirty(chunkId, lifecycleState)
-				this.markComponentDirty(chunkId, visibility)
-				this.markComponentDirty(chunkId, tint)
+				markComponentDirty(chunkId, lifecycleState)
+				markComponentDirty(chunkId, visibility)
+				markComponentDirty(chunkId, tint)
 			}
 		}
 
 		if (totalRefund > 0) {
 			// The director is a singleton, so this loop will run once.
-			const directorChunkIds = this.directorQuery.getChunks()
+			const directorChunkIds = directorQuery.getChunks()
 			for (let i = 0; i < directorChunkIds.length; i++) {
-				const director = this.getComponentData(directorChunkIds[i], spawnDirector)
+				const director = getComponentData(directorChunkIds[i], spawnDirector)
 				director.threatBudget[0] = director.threatBudget[0] + totalRefund
 			}
 		}
-	}
-}
+	},
+})

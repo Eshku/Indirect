@@ -1,50 +1,43 @@
 const { engine } = await import(`@client/Engine.js`)
 const { ecs } = engine.getManagers()
 
+import { getQuery, getComponentData, getMaskId, createScratchBuffer, getIndicesFromMask } from '@core/systemAPI.js'
+
 const { rotation, spinning } = ecs.getComponentIDs()
-const { lifecycleState } = ecs.getComponentIDs()
-const { SyncTransforms } = ecs.getSystemIDs()
 
-const LIFECYCLE = ecs.getConstantsForProperty(lifecycleState, 'state')
 /**
- * This system is responsible for applying a constant rotation to entities
- * that have the `Spinning` component.
+ * Applies a constant rotation to entities that have the `Spinning` component.
  */
-export class SpinningSystem {
-	static runsBefore = [SyncTransforms]
 
-	static dependencies = {
-		update: {
-			reads: [spinning],
-			writes: [rotation],
-		},
-	}
+const query = getQuery({
+	with: [rotation, spinning],
+})
 
-	init() {
-		this.query = this.getQuery({
-			with: [rotation, spinning, lifecycleState],
-		})
-		this.isActiveMaskId = this.getMaskId('isActive')
-		this.scratchBuffer = this.createScratchBuffer()
+let isActiveMaskId = getMaskId('isActive')
+let scratchBuffer = createScratchBuffer()
 
-	}
-
-	update({ deltaTime }) {
-		const chunkIds = this.query.getChunks()
+ecs.registerTask({
+	name: 'Spinning',
+	frequency: 'logic',
+	type: 'main_thread',
+	reads: [spinning],
+	writes: [rotation],
+	function: ({ deltaTime }) => {
+		const chunkIds = query.getChunks()
 		for (let i = 0; i < chunkIds.length; i++) {
 			const chunkId = chunkIds[i]
-			const rotationArrays = this.getComponentData(chunkId, rotation)
-			const spinningArrays = this.getComponentData(chunkId, spinning)
+			const rotationArrays = getComponentData(chunkId, rotation)
+			const spinningArrays = getComponentData(chunkId, spinning)
 
 			const angle = rotationArrays.angle
 			const rate = spinningArrays.rate
 
-			const activeCount = this.getIndicesFromMask(this.isActiveMaskId, chunkId, this.scratchBuffer)
+			const activeCount = getIndicesFromMask(isActiveMaskId, chunkId, scratchBuffer)
 			for (let j = 0; j < activeCount; j++) {
-				const indexInChunk = this.scratchBuffer[j]
+				const indexInChunk = scratchBuffer[j]
 
 				angle[indexInChunk] += rate[indexInChunk] * deltaTime
 			}
 		}
-	}
-}
+	},
+})

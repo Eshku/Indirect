@@ -1,5 +1,22 @@
 const { engine } = await import(`@client/Engine.js`)
 const { ecs } = engine.getManagers()
+
+import {
+	getQuery,
+	getComponentData,
+	getEntities,
+	getEntityLocation,
+	getMaskId,
+	createScratchBuffer,
+	getIndicesFromMask,
+	clearBit,
+	setBit,
+	markEntityDirty,
+	markEntitiesDirtyById,
+	markComponentDirty,
+	compile,
+	instantiate,
+} from '@core/systemAPI.js'
 const { stringInterningTable } = await import(`@client/Indirect/StringInterningTable.js`)
 
 const {
@@ -15,7 +32,6 @@ const {
 	explosionEffectTag,
 } = ecs.getComponentIDs()
 
-const { SyncTransforms } = ecs.getSystemIDs()
 const { Easing } = await import(`@core/utils/easing.js`)
 
 const LIFECYCLE = ecs.getConstantsForProperty(lifecycleState, 'state')
@@ -24,79 +40,83 @@ const EXPLOSION_PREFAB_NAME = 'smallExplosionEffect'
 const MAX_EXPLOSIONS_PER_FRAME = 100
 const EXPLOSIVE_DRONE_INFLATION_SCALE = 2.5 // Inflates to 250% of original size
 
-export class DeathAnimationSystem {
-	static runsBefore = [SyncTransforms]
 
-	static dependencies = {
-		update: {
-			reads: [lifecycleState, position, triggersOnDeath, areaOfEffectDamage, lifetime],
-			writes: [lifecycleState, scale, tint, visibility], // Also issues instantiate commands
-		},
-	}
 
-	init() {
-		// Get mask IDs for lifecycle states
-		this.isDyingMaskId = this.getMaskId('isDying')
-		this.isDeadMaskId = this.getMaskId('isDead')
-		this.isPooledMaskId = this.getMaskId('isPooled')
-		this.isActiveMaskId = this.getMaskId('isActive')
+let isDyingMaskId = getMaskId('isDying')
+let isDeadMaskId = getMaskId('isDead')
+let isPooledMaskId = getMaskId('isPooled')
+let isActiveMaskId = getMaskId('isActive')
 
-		this.query = this.getQuery({
-			with: [lifecycleState, scale, tint, visibility, position],
-		})
+const query = getQuery({
+	with: [lifecycleState, scale, tint, visibility, position],
+})
+const pooledExplosionQuery = getQuery({
+	with: [explosionEffectTag, lifecycleState], // Use the specific tag for pooling
+})
+let scratchBuffer = createScratchBuffer()
+let availablePooledExplosions = []
+let explosionPayload = null
+let explosionMutators = null
+let explosionsToSpawnCount = 0
+let modifiedChunksForReactiveSystems = new Set()
 
-		this.scratchBuffer = this.createScratchBuffer()
-
+ecs.registerTask({
+	name: 'DeathAnimation Init',
+	frequency: 'init',
+	type: 'main_thread',
+	function: () => {
 		// --- Explosion Pooling & Creation ---
-		this.pooledExplosionQuery = this.getQuery({
-			with: [explosionEffectTag, lifecycleState], // Use the specific tag for pooling
-		})
-
-		this.availablePooledExplosions = []
 
 		// Pre-compile the payload for creating NEW explosion effects.
-		this.explosionPayload = this.compile(EXPLOSION_PREFAB_NAME, {
+		explosionPayload = compile(EXPLOSION_PREFAB_NAME, {
 			count: MAX_EXPLOSIONS_PER_FRAME,
 			overrides: {
 				position: {}, // We will set this at runtime.
 			},
 		})
-		this.explosionMutators = this.explosionPayload.buffers
+		explosionMutators = explosionPayload.buffers
 
 		// A counter for batching NEW explosion spawns.
-		this.explosionsToSpawnCount = 0
+		explosionsToSpawnCount = 0
 
 		// A set to track which chunks have had their components modified this frame for reuse.
-		this.modifiedChunksForReactiveSystems = new Set()
-	}
+		modifiedChunksForReactiveSystems = new Set()
+	},
+})
 
-	update({ deltaTime }) {
+ecs.registerTask({
+	name: 'DeathAnimation',
+	frequency: 'logic',
+	type: 'main_thread',
+	reads: [lifecycleState, position, triggersOnDeath, areaOfEffectDamage, lifetime],
+	writes: [lifecycleState, scale, tint, visibility],
+	function: ({ deltaTime }) => {
 		// Reset the new-spawn batch counter for this frame.
-		this.explosionsToSpawnCount = 0
-		this.modifiedChunksForReactiveSystems.clear()
+		explosionsToSpawnCount = 0
+		modifiedChunksForReactiveSystems.clear()
 
 		// Gather all available pooled explosions for this frame.
-		this._gatherPooledExplosions()
+		_gatherPooledExplosions()
 
-		const chunkIds = this.query.getChunks()
+		const chunkIds = query.getChunks()
 		for (let i = 0; i < chunkIds.length; i++) {
 			const chunkId = chunkIds[i]
-			const states = this.getComponentData(chunkId, lifecycleState) // Still needed for timer/duration
-			const isExplosiveChunk = !!this.getComponentData(chunkId, explosiveDroneTag)
+			const states = getComponentData(chunkId, lifecycleState) // Still needed for timer/duration
+			const isExplosiveChunk = !!getComponentData(chunkId, explosiveDroneTag)
 
 			let wasScaleChunkModified = false
 			let wasStateChunkModified = false
 			let wasTintChunkModified = false
 			let wasVisibilityChunkModified = false
 
-			const dyingCount = this.getIndicesFromMask(this.isDyingMaskId, chunkId, this.scratchBuffer)
+			const dyingCount = getIndicesFromMask(isDyingMaskId, chunkId, scratchBuffer)
 
 			for (let j = 0; j < dyingCount; j++) {
-				const indexInChunk = this.scratchBuffer[j]
+				const indexInChunk = scratchBuffer[j]
 
 				// If duration is 0, it's an instant death. Transition immediately.
 				if (states.duration[indexInChunk] <= 0) {
-					this._transitionToDead(chunkId, indexInChunk)
+					_transitionToDead(chunkId, indexInChunk)
 					wasStateChunkModified = true
 					wasVisibilityChunkModified = true
 					wasScaleChunkModified = true
@@ -109,8 +129,8 @@ export class DeathAnimationSystem {
 
 				// Progress goes from 0 to 1 as timer goes from duration to 0
 				const progress = 1.0 - newTime / states.duration[indexInChunk]
-				const scales = this.getComponentData(chunkId, scale)
-				const tints = this.getComponentData(chunkId, tint)
+				const scales = getComponentData(chunkId, scale)
+				const tints = getComponentData(chunkId, tint)
 
 				if (isExplosiveChunk) {
 					// Inflate animation for explosive drones
@@ -130,13 +150,13 @@ export class DeathAnimationSystem {
 					tints.a[indexInChunk] = newScale
 				}
 
-				this.markEntityDirty(chunkId, indexInChunk, scale)
-				this.markEntityDirty(chunkId, indexInChunk, tint)
+				markEntityDirty(chunkId, indexInChunk, scale)
+				markEntityDirty(chunkId, indexInChunk, tint)
 				wasScaleChunkModified = true
 				wasTintChunkModified = true
 
 				if (newTime <= 0) {
-					this._transitionToDead(chunkId, indexInChunk)
+					_transitionToDead(chunkId, indexInChunk)
 					wasStateChunkModified = true
 					wasVisibilityChunkModified = true
 					wasTintChunkModified = true
@@ -144,129 +164,116 @@ export class DeathAnimationSystem {
 				}
 			}
 
-			if (wasScaleChunkModified) this.markComponentDirty(chunkId, scale)
-			if (wasTintChunkModified) this.markComponentDirty(chunkId, tint)
-			if (wasStateChunkModified) this.markComponentDirty(chunkId, lifecycleState)
-			if (wasVisibilityChunkModified) this.markComponentDirty(chunkId, visibility)
+			if (wasScaleChunkModified) markComponentDirty(chunkId, scale)
+			if (wasTintChunkModified) markComponentDirty(chunkId, tint)
+			if (wasStateChunkModified) markComponentDirty(chunkId, lifecycleState)
+			if (wasVisibilityChunkModified) markComponentDirty(chunkId, visibility)
 		}
 
 		// After iterating all chunks, instantiate the batched explosions.
-		if (this.explosionsToSpawnCount > 0) {
-			this.instantiate(this.explosionPayload, this.explosionsToSpawnCount)
+		if (explosionsToSpawnCount > 0) {
+			instantiate(explosionPayload, explosionsToSpawnCount)
 		}
 
 		// After processing, mark the chunks containing reused explosions as dirty for reactive systems.
-		for (const chunkId of this.modifiedChunksForReactiveSystems) {
-			this.markComponentDirty(chunkId, lifecycleState)
-			this.markComponentDirty(chunkId, tint)
-			this.markComponentDirty(chunkId, visibility)
+		for (const chunkId of modifiedChunksForReactiveSystems) {
+			markComponentDirty(chunkId, lifecycleState)
+			markComponentDirty(chunkId, tint)
+			markComponentDirty(chunkId, visibility)
+		}
+	},
+})
+
+function _gatherPooledExplosions() {
+	availablePooledExplosions.length = 0
+	const chunkIds = pooledExplosionQuery.getChunks()
+	for (const chunkId of chunkIds) {
+		const entities = getEntities(chunkId)
+		const pooledCount = getIndicesFromMask(isPooledMaskId, chunkId, scratchBuffer)
+		for (let i = 0; i < pooledCount; i++) {
+			const indexInChunk = scratchBuffer[i]
+			availablePooledExplosions.push(entities[indexInChunk])
 		}
 	}
+}
 
-	/**
-	 * Gathers all available pooled explosion entities into an array for reuse this frame.
-	 * @private
-	 */
-	_gatherPooledExplosions() {
-		this.availablePooledExplosions.length = 0
-		const chunkIds = this.pooledExplosionQuery.getChunks()
-		for (const chunkId of chunkIds) {
-			const entities = this.getEntities(chunkId)
-			const pooledCount = this.getIndicesFromMask(this.isPooledMaskId, chunkId, this.scratchBuffer)
-			for (let i = 0; i < pooledCount; i++) {
-				const indexInChunk = this.scratchBuffer[i]
-				this.availablePooledExplosions.push(entities[indexInChunk])
+function _transitionToDead(chunkId, indexInChunk) {
+	const deathTriggers = getComponentData(chunkId, triggersOnDeath)
+	const positions = getComponentData(chunkId, position)
+
+	// If the entity has a death trigger, add it to our spawn batch.
+	if (deathTriggers) {
+		const prefabRef = deathTriggers.prefabRef[indexInChunk]
+
+		const effectPrefabName = stringInterningTable.get(prefabRef)
+		if (effectPrefabName === EXPLOSION_PREFAB_NAME && explosionsToSpawnCount < MAX_EXPLOSIONS_PER_FRAME) {
+			const posX = positions.x[indexInChunk]
+			const posY = positions.y[indexInChunk]
+			// Prioritize reusing a pooled explosion.
+			if (availablePooledExplosions.length > 0) {
+				const explosionId = availablePooledExplosions.pop()
+				_reuseExplosion(explosionId, posX, posY)
+			} else if (explosionsToSpawnCount < MAX_EXPLOSIONS_PER_FRAME) {
+				// Fallback to creating a new one if the pool is empty.
+				const spawnIndex = explosionsToSpawnCount++
+				explosionMutators.position.x[spawnIndex] = posX
+				explosionMutators.position.y[spawnIndex] = posY
 			}
 		}
 	}
 
-	/**
-	 * Handles the logic for transitioning an entity to the DEAD state, including
-	 * triggering death effects and resetting component data for pooling.
-	 * @private
-	 */
-	_transitionToDead(chunkId, indexInChunk) {
-		const deathTriggers = this.getComponentData(chunkId, triggersOnDeath)
-		const positions = this.getComponentData(chunkId, position)
+	// Transition from DYING to DEAD
+	clearBit(isDyingMaskId, chunkId, indexInChunk)
+	setBit(isDeadMaskId, chunkId, indexInChunk)
 
-		// If the entity has a death trigger, add it to our spawn batch.
-		if (deathTriggers) {
-			const prefabRef = deathTriggers.prefabRef[indexInChunk]
+	const states = getComponentData(chunkId, lifecycleState)
+	const scales = getComponentData(chunkId, scale)
+	const visibilities = getComponentData(chunkId, visibility)
+	const tints = getComponentData(chunkId, tint)
 
-			const effectPrefabName = stringInterningTable.get(prefabRef)
-			if (effectPrefabName === EXPLOSION_PREFAB_NAME && this.explosionsToSpawnCount < MAX_EXPLOSIONS_PER_FRAME) {
-				const posX = positions.x[indexInChunk]
-				const posY = positions.y[indexInChunk]
-				// Prioritize reusing a pooled explosion.
-				if (this.availablePooledExplosions.length > 0) {
-					const explosionId = this.availablePooledExplosions.pop()
-					this._reuseExplosion(explosionId, posX, posY)
-				} else if (this.explosionsToSpawnCount < MAX_EXPLOSIONS_PER_FRAME) {
-					// Fallback to creating a new one if the pool is empty.
-					const spawnIndex = this.explosionsToSpawnCount++
-					this.explosionMutators.position.x[spawnIndex] = posX
-					this.explosionMutators.position.y[spawnIndex] = posY
-				}
-			}
-		}
+	states.state[indexInChunk] = LIFECYCLE.DEAD
 
-		// Transition from DYING to DEAD
-		this.clearBit(this.isDyingMaskId, chunkId, indexInChunk)
-		this.setBit(this.isDeadMaskId, chunkId, indexInChunk)
+	// Final state: invisible, full alpha (for reuse), default tint, and default scale.
+	scales.x[indexInChunk] = 1.0
+	scales.y[indexInChunk] = 1.0
+	visibilities.isVisible[indexInChunk] = 0
+	tints.r[indexInChunk] = 1.0
+	tints.g[indexInChunk] = 1.0
+	tints.b[indexInChunk] = 1.0
+	tints.a[indexInChunk] = 1.0
 
-		const states = this.getComponentData(chunkId, lifecycleState)
-		const scales = this.getComponentData(chunkId, scale)
-		const visibilities = this.getComponentData(chunkId, visibility)
-		const tints = this.getComponentData(chunkId, tint)
+	markEntityDirty(chunkId, indexInChunk, lifecycleState)
+	markEntityDirty(chunkId, indexInChunk, visibility)
+	markEntityDirty(chunkId, indexInChunk, tint)
+	markEntityDirty(chunkId, indexInChunk, scale)
+}
 
-		states.state[indexInChunk] = LIFECYCLE.DEAD
+function _reuseExplosion(entityId, newX, newY) {
+	const location = getEntityLocation(entityId)
+	if (!location) return
+	const { chunkId, indexInChunk } = location
 
-		// Final state: invisible, full alpha (for reuse), default tint, and default scale.
-		scales.x[indexInChunk] = 1.0
-		scales.y[indexInChunk] = 1.0
-		visibilities.isVisible[indexInChunk] = 0
-		tints.r[indexInChunk] = 1.0
-		tints.g[indexInChunk] = 1.0
-		tints.b[indexInChunk] = 1.0
-		tints.a[indexInChunk] = 1.0
+	const states = getComponentData(chunkId, lifecycleState)
+	const visibilities = getComponentData(chunkId, visibility)
+	const positions = getComponentData(chunkId, position)
+	const aoeDatas = getComponentData(chunkId, areaOfEffectDamage)
+	const lifetimes = getComponentData(chunkId, lifetime)
 
-		this.markEntityDirty(chunkId, indexInChunk, lifecycleState)
-		this.markEntityDirty(chunkId, indexInChunk, visibility)
-		this.markEntityDirty(chunkId, indexInChunk, tint)
-		this.markEntityDirty(chunkId, indexInChunk, scale)
-	}
+	// Reset state for reuse
+	// Manually flip the state bits for this reused entity.
+	clearBit(isPooledMaskId, chunkId, indexInChunk)
+	setBit(isActiveMaskId, chunkId, indexInChunk)
 
-	/**
-	 * Resets a pooled explosion entity for immediate reuse using direct component writes.
-	 * @private
-	 */
-	_reuseExplosion(entityId, newX, newY) {
-		const location = this.getEntityLocation(entityId)
-		if (!location) return
-		const { chunkId, indexInChunk } = location
+	states.state[indexInChunk] = LIFECYCLE.ACTIVE
+	visibilities.isVisible[indexInChunk] = 1
+	positions.x[indexInChunk] = newX
+	positions.y[indexInChunk] = newY
+	aoeDatas.hasApplied[indexInChunk] = 0
+	lifetimes.timer[indexInChunk] = lifetimes.duration[indexInChunk] // Reset timer to its full duration
 
-		const states = this.getComponentData(chunkId, lifecycleState)
-		const visibilities = this.getComponentData(chunkId, visibility)
-		const positions = this.getComponentData(chunkId, position)
-		const aoeDatas = this.getComponentData(chunkId, areaOfEffectDamage)
-		const lifetimes = this.getComponentData(chunkId, lifetime)
-
-		// Reset state for reuse
-		// Manually flip the state bits for this reused entity.
-		this.clearBit(this.isPooledMaskId, chunkId, indexInChunk)
-		this.setBit(this.isActiveMaskId, chunkId, indexInChunk)
-
-		states.state[indexInChunk] = LIFECYCLE.ACTIVE
-		visibilities.isVisible[indexInChunk] = 1
-		positions.x[indexInChunk] = newX
-		positions.y[indexInChunk] = newY
-		aoeDatas.hasApplied[indexInChunk] = 0
-		lifetimes.timer[indexInChunk] = lifetimes.duration[indexInChunk] // Reset timer to its full duration
-
-		// Mark trackable components as dirty for same-frame reactivity.
-		// Narrow-phase marking for specific entities.
-		this.markEntitiesDirtyById(entityId, [lifecycleState, visibility, tint])
-		// Broad-phase marking for the chunk, so reactive systems pick it up.
-		this.modifiedChunksForReactiveSystems.add(chunkId)
-	}
+	// Mark trackable components as dirty for same-frame reactivity.
+	// Narrow-phase marking for specific entities.
+	markEntitiesDirtyById(entityId, [lifecycleState, visibility, tint])
+	// Broad-phase marking for the chunk, so reactive systems pick it up.
+	modifiedChunksForReactiveSystems.add(chunkId)
 }

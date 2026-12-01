@@ -1,87 +1,93 @@
 const { engine } = await import(`@client/Engine.js`)
 const { ecs } = engine.getManagers()
 
-const { describe, it, expect } = await import(`@managers/TestManager/TestAPI.js`)
+import {
+	createScratchBuffer,
+	getQuery,
+	compile,
+	instantiateSilent,
+	getComponentData,
+	markEntityDirty,
+	markComponentDirty,
+	getDirty,
+} from '@core/systemAPI.js'
 
 const { reactivityComponent, reactivityTarget } = ecs.getComponentIDs()
 
 /**
- * A test system that runs in the Logic group and directly marks a component as dirty.
- * This is used to test cross-group reactivity for direct writes.
+ * ReactivityCrossGroupWriterSystem — runs in the Logic group and directly marks a
+ * component as dirty. Used to test cross-group reactivity for direct writes.
  */
-export class ReactivityCrossGroupWriterSystem {
-	static dependencies = {
-		update: {
-			writes: [reactivityComponent],
-		},
-	}
 
-	init() {
-		this.hasWritten = false
+let hasWritten = false
+let scratchBuffer = createScratchBuffer()
 
-		this.scratchBuffer = this.createScratchBuffer()
+const testQuery = getQuery({ with: [reactivityTarget, reactivityComponent] })
+let testPayload = null
+let testEntityId = null
+const initialValue = 1
+const valueToAssign = 2
+const reactiveQuery = getQuery({
+	with: [reactivityTarget, reactivityComponent],
+	modified: [reactivityComponent],
+})
+let entityLocation = null
 
+ecs.registerTask({
+	name: 'ReactivityCrossGroupWriter Init',
+	frequency: 'init',
+	type: 'main_thread',
+	function: () => {
+		hasWritten = false
 
-		this.testQuery = this.getQuery({ with: [reactivityTarget, reactivityComponent] })
-
-		this.testPayload = this.compile({
+		testPayload = compile({
 			reactivityTarget: {},
 			reactivityComponent: { value: 1 },
 		})
 
-		this.testEntityId = this.instantiateSilent(this.testPayload, 1)
-
-		this.initialValue = 1
-		this.valueToAssign = 2
+		testEntityId = instantiateSilent(testPayload, 1)
 
 		// Use the new silent creation method to avoid triggering reactivity on creation.
-		// This ensures the test only validates the manual dirty marking in `update`.
-		this.testEntityId = ecs.createEntitySilent({
+		// This ensures the test only validates the manual dirty marking in the update task.
+		testEntityId = ecs.createEntitySilent({
 			reactivityTarget: {}, // Tag to easily find this entity
-			reactivityComponent: { value: this.initialValue },
+			reactivityComponent: { value: initialValue },
 		})
+	},
+})
 
-		// Reactive query to detect changes in reactivityComponent
-		this.reactiveQuery = this.getQuery({
-			with: [reactivityTarget, reactivityComponent],
-			modified: [reactivityComponent],
-		})
-	}
+ecs.registerTask({
+	name: 'ReactivityCrossGroupWriter',
+	frequency: 'logic',
+	type: 'main_thread',
+	function: ({ lastVersion, currentVersion, frameCounter }) => {
+		entityLocation = ecs.getEntityLocation(testEntityId)
 
-	update({ lastVersion, currentVersion, frameCounter }) {
-		this.entityLocation = ecs.getEntityLocation(this.testEntityId)
+		if (!entityLocation) return // Wait for entity to be fully initialized
 
-		if (!this.entityLocation) return // Wait for entity to be fully initialized
+		const { chunkId, indexInChunk } = entityLocation
+		const reactivity = getComponentData(chunkId, reactivityComponent)
 
-		const { chunkId, indexInChunk } = this.entityLocation
-		const reactivity = this.getComponentData(chunkId, reactivityComponent)
-
-		if (!this.hasWritten) {
-			reactivity.value[indexInChunk] = this.valueToAssign // Increment value to ensure a change
-			// With the new "Global Version" model, we mark with the currentVersion.
+		if (!hasWritten) {
+			reactivity.value[indexInChunk] = valueToAssign // Increment value to ensure a change
+			// With the "Global Version" model, we mark with the currentVersion.
 			// This is visible to subsequent systems in the same group and subsequent groups in the same frame.
-			this.markEntityDirty(chunkId, indexInChunk, reactivityComponent, currentVersion)
-			this.markComponentDirty(chunkId, reactivityComponent, currentVersion)
-			this.hasWritten = true
+			markEntityDirty(chunkId, indexInChunk, reactivityComponent, currentVersion)
+			markComponentDirty(chunkId, reactivityComponent, currentVersion)
+			hasWritten = true
 			console.log(`%cWRITER LOGS:`, 'color: red; font-weight: bold;')
-			console.log(`Frame ${frameCounter}: Wrote value ${this.valueToAssign} and marked for Version ${currentVersion}`)
+			console.log(`Frame ${frameCounter}: Wrote value ${valueToAssign} and marked for Version ${currentVersion}`)
 
 			//! check if change is also detectable within same group.
 			//! Test within single system simplifies check if logic system A writes + marks, System B - within same group - reads
-			const changedChunks = this.reactiveQuery.getChunks()
+			const changedChunks = reactiveQuery.getChunks()
 			console.log(`Detected chunks within same system (writer) (Broad Phase):`)
 			console.log(changedChunks)
-			const dirtyCount = this.getDirty(chunkId, reactivityComponent, this.scratchBuffer)
+			const dirtyCount = getDirty(chunkId, reactivityComponent, scratchBuffer)
 			console.log(`Detected entities within same system (writer) (Narrow Phase): ${dirtyCount}`)
-
 
 			//could also check quite frame there later.
 		}
-	}
-
-	destroy() {
-		if (this.testEntityId) {
-			ecs.destroyEntity(this.testEntityId)
-		}
-	}
-}
+	},
+	writes: [reactivityComponent],
+})

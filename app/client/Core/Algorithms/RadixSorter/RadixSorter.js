@@ -6,6 +6,7 @@
 // A pre-allocated, reusable buffer for the counting sort histogram.
 // This makes the radix sort function completely allocation-free during its execution.
 const COUNT_BUFFER = new Uint32Array(256)
+
 /**
  * Sorts an array of 64-bit keys and a parallel array of values in place.
  * @param {BigUint64Array} keys - The array of keys to sort.

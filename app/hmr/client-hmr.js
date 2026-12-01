@@ -14,8 +14,10 @@ import { eventEmitter } from '../client/Core/Classes/EventEmitter.js';
 				break;
 			case 'reload':
 				// Full page reloads are a global concern, so handling it here is acceptable.
+				// Use cache-busting URL so the app:// protocol serves fresh resources
+				// instead of cached modules (standard caching applies to app:// unlike file://).
 				console.log('[HMR Renderer] Received reload signal. Reloading page...');
-				window.location.reload();
+				window.location.href = window.location.origin + window.location.pathname + '?t=' + Date.now();
 				break;
 		}
 	});

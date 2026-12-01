@@ -1,7 +1,8 @@
 import * as Schema from '../ComponentManager/ComponentSchema.js'
-import { radixSort } from '../../Core/Algorithms/RadixSorter.js'
+import { radixSort3x64, radixSort4x64 } from '../../Core/Algorithms/RadixSorter/specialized.js'
 import { RawCommandBuffer } from '../SystemManager/RawCommandBuffer.js'
 import { CommandBufferReader } from '../SystemManager/CommandBufferReader.js'
+import { computeResizeCapacity } from '../../Core/ResizeStrategy.js'
 /**
  * Manages all entities, archetypes, and their component data.
  * This class is the heart of the ECS, owning the core data structures that track every entity.
@@ -105,7 +106,7 @@ export const entityStore = {
 	archetypeComponentListStartIndices: new Uint32Array(
 		new SharedArrayBuffer(MAX_ARCHETYPES * Uint32Array.BYTES_PER_ELEMENT),
 	),
-	// NEW: A cache for trackable component IDs per archetype.
+	// A cache for trackable component IDs per archetype.
 	archetypeTrackableComponentIds: new Array(MAX_ARCHETYPES),
 
 	// --- Chunk Management ---
@@ -125,7 +126,7 @@ export const entityStore = {
 	chunkComponentData: new Array(MAX_CHUNKS),
 	chunkArchetypeDirtyVersions: new Array(MAX_CHUNKS),
 	chunkArchetypeAddedVersions: new Array(MAX_CHUNKS),
-	// NEW: Store for narrow-phase reactivity data ({ticks, dirtyMask})
+	// Store for narrow-phase reactivity data ({ticks, dirtyMask})
 	chunkReactivityData: new Array(MAX_CHUNKS),
 	chunkRemovedComponentMasks: new Array(MAX_CHUNKS),
 }
@@ -208,6 +209,7 @@ export class EntityManager {
 		this._fillerBlockCapacity = MAX_CHUNK_CAPACITY / 2 // Heuristic
 		this._fillerBlockStarts = new Uint16Array(this._fillerBlockCapacity)
 		this._fillerBlockCounts = new Uint16Array(this._fillerBlockCapacity)
+		this._isRemovedScratch = new Uint8Array(MAX_CHUNK_CAPACITY)
 
 		// --- Reusable buffers for getDirty ---
 		this._getDirtyScratchMeta = new Uint32Array(Math.ceil(MAX_CHUNK_CAPACITY / 32 / 32))
@@ -373,7 +375,7 @@ export class EntityManager {
 			const destArrays = entityStore.chunkComponentData[chunkId][typeId]
 			const info = Schema.componentInfo[typeId]
 
-			for (const propKey of info.propertyKeys) {
+			for (const propKey of info.propOrder) {
 				const value = sourceBuffers[propKey][0]
 				destArrays[propKey][indexInChunk] = value
 
@@ -466,7 +468,7 @@ export class EntityManager {
 			const info = Schema.componentInfo[componentTypeId]
 			const propMap = this.entityMaskManager.initialStateMap.get(componentTypeId)
 
-			for (const propKey of info.propertyKeys) {
+			for (const propKey of info.propOrder) {
 				const value = sourceBuffers[propKey][0]
 				destArrays[propKey][newIndexInChunk] = value
 
@@ -634,7 +636,7 @@ export class EntityManager {
 			const chunkId = packedLocation & 0xffff
 			if (chunkId === 0) continue
 
-			if (count >= this._destroyCapacity) this._resizeDestroyBatchArrays()
+			if (count >= this._destroyCapacity) this._resizeDestroyBatchArrays(limit)
 
 			const archetypeId = packedLocation >> 16
 			// The sort key groups by chunk, then by archetype.
@@ -647,17 +649,13 @@ export class EntityManager {
 		if (count === 0) return
 
 		// 2. Radix sort all scratch arrays based on the composite sort key.
-		radixSort(
+		radixSort3x64(
 			this._destroySortKeys.subarray(0, count),
 			this._destroyIndicesInChunk.subarray(0, count),
 			this._destroyEntityIds.subarray(0, count),
-			null,
-			null,
 			this._tempDestroySortKeys.subarray(0, count),
 			this._tempDestroyIndicesInChunk.subarray(0, count),
 			this._tempDestroyEntityIds.subarray(0, count),
-			null,
-			null,
 		)
 
 		// 3. Iterate through the sorted arrays and process one chunk-batch at a time.
@@ -705,6 +703,107 @@ export class EntityManager {
 					this._swappedNewIndices,
 				)
 			}
+
+			// Invalidate the destroyed entities for this batch.
+			for (let j = 0; j < batchSize; j++) {
+				const entityId = this._destroyEntityIds[i + j]
+				const index = Number(entityId & 0xffffffffn)
+				entityStore.entityVersion[index] = undefined
+				entityStore.entityPackedLocations[index] = 0
+				entityStore.entityIndicesInChunk[index] = 0
+				entityStore.generations[index]++
+				entityStore.freeIndices.push(index)
+			}
+
+			// Check if chunk became non-full or empty
+			if (entityStore.chunkCapacities[chunkId] === oldSize && entityStore.chunkSizes[chunkId] < oldSize) {
+				entityStore.archetypeLastNonFullChunkId[archetypeId] = chunkId
+			} else if (entityStore.chunkSizes[chunkId] === 0) {
+				this._destroyChunk(chunkId, archetypeId)
+			}
+
+			// Move to the next batch.
+			i = batchEnd
+		}
+	}
+
+	/**
+	 * Destroys a batch of entities silently (without mask manager notifications).
+	 * @param {bigint[]} entityIds The array of entity IDs to destroy.
+	 * @param {number} entityCount The number of entity IDs to destroy.
+	 */
+	destroyEntitiesInBatchSilent(entityIds, entityCount) {
+		// 1. Populate sortable scratch arrays from the input entityIds
+		let count = 0
+		const limit = entityCount ?? entityIds.length
+		for (let i = 0; i < limit; i++) {
+			const entityId = entityIds[i]
+			if (!this.isEntityActive(entityId)) continue
+
+			const entityIndex = Number(entityId & 0xffffffffn)
+			const packedLocation = entityStore.entityPackedLocations[entityIndex]
+			const chunkId = packedLocation & 0xffff
+			if (chunkId === 0) continue
+
+			if (count >= this._destroyCapacity) this._resizeDestroyBatchArrays(limit)
+
+			const archetypeId = packedLocation >> 16
+			// The sort key groups by chunk, then by archetype.
+			this._destroySortKeys[count] = (BigInt(chunkId) << 32n) | BigInt(archetypeId)
+			this._destroyIndicesInChunk[count] = entityStore.entityIndicesInChunk[entityIndex]
+			this._destroyEntityIds[count] = entityId
+			count++
+		}
+
+		if (count === 0) return
+
+		// 2. Radix sort all scratch arrays based on the composite sort key.
+		radixSort3x64(
+			this._destroySortKeys.subarray(0, count),
+			this._destroyIndicesInChunk.subarray(0, count),
+			this._destroyEntityIds.subarray(0, count),
+			this._tempDestroySortKeys.subarray(0, count),
+			this._tempDestroyIndicesInChunk.subarray(0, count),
+			this._tempDestroyEntityIds.subarray(0, count),
+		)
+
+		// 3. Iterate through the sorted arrays and process one chunk-batch at a time.
+		let i = 0
+		while (i < count) {
+			const sortKey = this._destroySortKeys[i]
+			const chunkId = Number(sortKey >> 32n)
+			const archetypeId = Number(sortKey & 0xffffffffn)
+
+			// Find the end of the current chunk's batch.
+			let batchEnd = i + 1
+			while (batchEnd < count && this._destroySortKeys[batchEnd] === sortKey) {
+				batchEnd++
+			}
+			const batchSize = batchEnd - i
+
+			// Get component types for the archetype into the scratch buffer.
+			const componentCount = this.getComponentTypeIDsForArchetype(archetypeId, this.componentTypesScratch)
+			const componentTypeIDs = this.componentTypesScratch.subarray(0, componentCount)
+
+			// Copy indices for this batch to a temporary, sortable array.
+			for (let k = 0; k < batchSize; k++) {
+				this._batchIndicesScratch[k] = this._destroyIndicesInChunk[i + k]
+			}
+			const indicesToRemove = this._batchIndicesScratch.subarray(0, batchSize)
+			indicesToRemove.sort((a, b) => b - a) // Sort descending for swap-and-pop.
+
+			const oldSize = entityStore.chunkSizes[chunkId]
+			const swapCount = this._removeEntitiesFromChunk(chunkId, indicesToRemove, componentTypeIDs, componentCount)
+
+			// Update locations for any entities that were swapped.
+			for (let j = 0; j < swapCount; j++) {
+				const swappedEntityId = this._swappedEntityIds[j]
+				const newIndex = this._swappedNewIndices[j]
+				const swappedEntityIndex = Number(swappedEntityId & 0xffffffffn)
+				entityStore.entityIndicesInChunk[swappedEntityIndex] = newIndex
+			}
+
+			// Silent mode: no mask manager notifications for entity swaps.
 
 			// Invalidate the destroyed entities for this batch.
 			for (let j = 0; j < batchSize; j++) {
@@ -872,7 +971,7 @@ export class EntityManager {
 		// insert, making the new archetype uncached (slower to find, but correct).
 		entityStore.archetypeLookup.set(key, id)
 
-		// --- NEW: Pre-cache trackable component IDs for this archetype ---
+		// --- Pre-cache trackable component IDs for this archetype ---
 		const trackableIds = []
 		for (let i = 0; i < componentCount; i++) {
 			const typeId = sortedTypeIDs[i]
@@ -1026,6 +1125,28 @@ export class EntityManager {
 		}
 	}
 
+	/**
+	 * Non-allocating accessor for the chunk id an entity resides in.
+	 * Returns 0 (NULL_CHUNK_ID) if the entity is not in a chunk.
+	 * @param {bigint} entityId The entity ID.
+	 * @returns {number} The chunk id, or 0 if not in a chunk.
+	 */
+	getEntityChunkId(entityId) {
+		const index = Number(entityId & 0xffffffffn)
+		const packed = entityStore.entityPackedLocations[index]
+		return packed & 0xffff
+	}
+
+	/**
+	 * Non-allocating accessor for the index of an entity within its chunk.
+	 * @param {bigint} entityId The entity ID.
+	 * @returns {number} The index in chunk.
+	 */
+	getEntityIndexInChunk(entityId) {
+		const index = Number(entityId & 0xffffffffn)
+		return entityStore.entityIndicesInChunk[index]
+	}
+
 	clearAll() {
 		// For a full reset, we can just re-initialize the store.
 		// This is simpler than clearing each property.
@@ -1169,7 +1290,8 @@ export class EntityManager {
 		let swapCount = 0
 
 		// temporary `isRemoved` buffer enable bulk memory copies
-		const isRemoved = new Uint8Array(oldSize)
+		this._isRemovedScratch.fill(0, 0, oldSize)
+		const isRemoved = this._isRemovedScratch
 
 		for (const index of indicesToRemove) {
 			if (index < oldSize) {
@@ -1185,7 +1307,7 @@ export class EntityManager {
 				while (i < newSize && isRemoved[i]) {
 					i++
 				}
-				if (holeBlockCount >= this._holeBlockCapacity) this._resizeHoleFillerArrays()
+				if (holeBlockCount >= this._holeBlockCapacity) this._resizeHoleFillerArrays(removeCount)
 				this._holeBlockStarts[holeBlockCount] = start
 				this._holeBlockCounts[holeBlockCount] = i - start
 				holeBlockCount++
@@ -1202,7 +1324,7 @@ export class EntityManager {
 				while (i < oldSize && !isRemoved[i]) {
 					i++
 				}
-				if (fillerBlockCount >= this._fillerBlockCapacity) this._resizeHoleFillerArrays()
+				if (fillerBlockCount >= this._fillerBlockCapacity) this._resizeHoleFillerArrays(removeCount)
 				this._fillerBlockStarts[fillerBlockCount] = start
 				this._fillerBlockCounts[fillerBlockCount] = i - start
 				fillerBlockCount++
@@ -1238,7 +1360,7 @@ export class EntityManager {
 
 			// --- Record the swaps for location updates ---
 			for (let j = 0; j < numToCopy; j++) {
-				if (swapCount >= this._swappedCapacity) this._resizeSwappedArrays()
+				if (swapCount >= this._swappedCapacity) this._resizeSwappedArrays(removeCount)
 				this._swappedEntityIds[swapCount] = chunkData.entities[destIndex + j]
 				this._swappedOldIndices[swapCount] = sourceIndex + j
 				this._swappedNewIndices[swapCount] = destIndex + j
@@ -1312,7 +1434,7 @@ export class EntityManager {
 
 	_resizeMoveBatchArrays(requiredCapacity) {
 		const oldCapacity = this._moveBatchCapacity
-		const newCapacity = Math.max(oldCapacity * 2, requiredCapacity)
+		const newCapacity = computeResizeCapacity(requiredCapacity)
 		console.warn(`[EntityManager] Resizing move batch arrays from ${oldCapacity} to ${newCapacity}.`)
 		this._moveBatchCapacity = newCapacity
 
@@ -1335,7 +1457,7 @@ export class EntityManager {
 
 	_resizeCopyBatchArrays(requiredCapacity) {
 		const oldCapacity = this._copyBatchCapacity
-		const newCapacity = Math.max(oldCapacity * 2, requiredCapacity)
+		const newCapacity = computeResizeCapacity(requiredCapacity)
 		console.warn(`[EntityManager] Resizing copy batch arrays from ${oldCapacity} to ${newCapacity}.`)
 		this._copyBatchCapacity = newCapacity
 
@@ -1354,7 +1476,7 @@ export class EntityManager {
 
 	_resizeVaryingDescriptors(requiredCapacity) {
 		const oldCapacity = this._varyingDescriptorsCapacity
-		const newCapacity = Math.max(oldCapacity * 2, requiredCapacity)
+		const newCapacity = computeResizeCapacity(requiredCapacity)
 		console.warn(`[EntityManager] Resizing varying descriptors buffer from ${oldCapacity} to ${newCapacity}.`)
 		this._varyingDescriptorsCapacity = newCapacity
 
@@ -1367,9 +1489,9 @@ export class EntityManager {
 		this._varyingDescriptorsDataOffset = newDataOffsets
 	}
 
-	_resizeDestroyBatchArrays() {
+	_resizeDestroyBatchArrays(requiredCapacity) {
 		const oldCapacity = this._destroyCapacity
-		const newCapacity = oldCapacity * 2
+		const newCapacity = computeResizeCapacity(requiredCapacity)
 		console.warn(`[EntityManager] Resizing destroy batch arrays from ${oldCapacity} to ${newCapacity}.`)
 		this._destroyCapacity = newCapacity
 
@@ -1395,9 +1517,9 @@ export class EntityManager {
 		this._tempDestroyEntityIds = newTempEntityIds
 	}
 
-	_resizeSwappedArrays() {
+	_resizeSwappedArrays(requiredCapacity) {
 		const oldCapacity = this._swappedCapacity
-		const newCapacity = oldCapacity * 2
+		const newCapacity = computeResizeCapacity(requiredCapacity)
 		console.warn(`[EntityManager] Resizing swapped entity arrays from ${oldCapacity} to ${newCapacity}.`)
 		this._swappedCapacity = newCapacity
 
@@ -1414,9 +1536,9 @@ export class EntityManager {
 		this._swappedNewIndices = newNewIndices
 	}
 
-	_resizeHoleFillerArrays() {
+	_resizeHoleFillerArrays(requiredCapacity) {
 		const oldHoleCapacity = this._holeBlockCapacity
-		const newHoleCapacity = oldHoleCapacity * 2
+		const newHoleCapacity = computeResizeCapacity(requiredCapacity)
 		console.warn(`[EntityManager] Resizing hole block arrays from ${oldHoleCapacity} to ${newHoleCapacity}.`)
 		this._holeBlockCapacity = newHoleCapacity
 		const newHoleStarts = new Uint16Array(newHoleCapacity)
@@ -1440,7 +1562,7 @@ export class EntityManager {
 		// It's possible for one of the arrays to not exist if the component is being added/removed.
 		if (!fromArrays || !toArrays) return
 
-		for (const propKey of info.propertyKeys) {
+		for (const propKey of info.propOrder) {
 			// Check if property exists on both to be safe, though they should be consistent.
 			if (toArrays[propKey] && fromArrays[propKey]) {
 				toArrays[propKey][toIndex] = fromArrays[propKey][fromIndex]
@@ -1453,7 +1575,7 @@ export class EntityManager {
 		const fromSoA = entityStore.chunkComponentData[fromChunkId][typeId]
 		const toSoA = entityStore.chunkComponentData[toChunkId][typeId]
 
-		for (const propKey of info.propertyKeys) {
+		for (const propKey of info.propOrder) {
 			this._copyTypedArrayBlock(toSoA[propKey], toIndex, fromSoA[propKey], fromIndex, count)
 		}
 	}
@@ -1543,6 +1665,24 @@ export class EntityManager {
 			{ chunkId: newChunkId, indexInChunk: newIndexInChunk },
 		)
 
+		// 4b. Compute added/removed component masks for this archetype change.
+		// Use scratch buffers to avoid allocating new masks.
+		const addedMask = this.tempArchetypeMask
+		const removedMask = this._destroySortKeys // Re-using a large-enough scratch buffer
+		addedMask.fill(0n)
+		removedMask.fill(0n)
+		for (let i = 0; i < MASK_PARTS; i++) {
+			const sourcePart = entityStore.archetypeMasks[sourceMaskOffset + i]
+			const targetPart = entityStore.archetypeMasks[targetMaskOffset + i]
+			addedMask[i] = targetPart & ~sourcePart
+			removedMask[i] = sourcePart & ~targetPart
+		}
+
+		// 4c. Clear mask bits for components that were removed by this archetype change.
+		// handleEntityMoved copies ALL mask bits, including those for removed components.
+		// We must clear them so stale state-mask bits don't linger on the new location.
+		this._clearRemovedComponentMaskBits(removedMask, newChunkId, newIndexInChunk)
+
 		// 5. Remove entity from old chunk
 		this._removeEntity(sourceArchetypeId, entityId, oldChunkId, oldIndexInChunk)
 
@@ -1552,25 +1692,76 @@ export class EntityManager {
 		entityStore.entityIndicesInChunk[entityIndex] = newIndexInChunk
 
 		// 7. Mark structural changes for reactive queries (broad-phase)
-		// Use scratch buffers to avoid allocating new masks.
-		const addedMask = this.tempArchetypeMask
-		const removedMask = this._destroySortKeys // Re-using a large-enough scratch buffer
-		addedMask.fill(0n)
-		removedMask.fill(0n)
-
-		for (let i = 0; i < MASK_PARTS; i++) {
-			const sourcePart = entityStore.archetypeMasks[sourceMaskOffset + i]
-			const targetPart = entityStore.archetypeMasks[targetMaskOffset + i]
-			addedMask[i] = targetPart & ~sourcePart
-			removedMask[i] = sourcePart & ~targetPart
-		}
-
-		// Log both added and removed component masks on the NEW chunk.
-		// A reactive query that matches the entity's new state needs to find
-		// the structural change event at the entity's new location.
 		this._logStructuralChange(newChunkId, addedMask, removedMask, version)
 
 		return [newChunkId, newIndexInChunk]
+	}
+
+	/**
+	 * Clears all mask bits bound to a specific component type at a given location.
+	 *
+	 * Why: `handleEntityMoved()` copies ALL mask bits from old to new chunk, including
+	 * bits for components that were removed by this archetype change. Those stale bits
+	 * must be cleared so state-mask queries don't return incorrect results.
+	 *
+	 * Scenario this prevents:
+	 *   A mask defined with rule `{ with: [health] }` but tied to `lifecycleState`
+	 *   via `isEnableableFor`. When `lifecycleState` is removed, the entity moves to
+	 *   an archetype without `lifecycleState` but still WITH `health`. The new chunk
+	 *   still has the mask allocated (rule matches `health`), so `handleEntityMoved()`
+	 *   copies the stale `isLifecycleStateEnabled` bit to the new location. Queries
+	 *   would then incorrectly see the entity as enabled for a component it no longer has.
+	 *
+	 * @param {number} typeId The component type ID whose mask bits should be cleared.
+	 * @param {number} chunkId The chunk containing the entity.
+	 * @param {number} indexInChunk The entity's index in the chunk.
+	 * @private
+	 */
+	_clearComponentMaskBits(typeId, chunkId, indexInChunk) {
+		const propMaps = this.entityMaskManager.initialStateMap.get(typeId)
+		if (propMaps) {
+			for (const valueMap of propMaps.values()) {
+				for (const maskId of valueMap.values()) {
+					const maskSet = this.entityMaskManager.maskSets[maskId]
+					if (!maskSet || !maskSet.masksByChunk[chunkId]) continue
+					this.entityMaskManager.clearBit(maskId, chunkId, indexInChunk)
+				}
+			}
+		}
+		const enableMaskId = this.entityMaskManager.componentToEnableMaskId.get(typeId)
+		if (enableMaskId !== undefined) {
+			const maskSet = this.entityMaskManager.maskSets[enableMaskId]
+			if (maskSet && maskSet.masksByChunk[chunkId]) {
+				this.entityMaskManager.clearBit(enableMaskId, chunkId, indexInChunk)
+			}
+		}
+	}
+
+	/**
+	 * Clears mask bits for all components indicated by a removed-mask bitfield
+	 * at a given location. Iterates set bits in `removedMask` and clears
+	 * each corresponding component type's mask bits.
+	 *
+	 * Called after `handleEntityMoved()`/`handleEntitiesMovedInBatch()` copied
+	 * all mask bits to the new location. Without this, mask bits for removed
+	 * components linger on the entity's new location indefinitely.
+	 *
+	 * @param {BigUint64Array} removedMask Bitfield of removed component type IDs.
+	 * @param {number} chunkId The chunk containing the entity.
+	 * @param {number} indexInChunk The entity's index in the chunk.
+	 * @private
+	 */
+	_clearRemovedComponentMaskBits(removedMask, chunkId, indexInChunk) {
+		for (let i = 0; i < MASK_PARTS; i++) {
+			const removedPart = removedMask[i]
+			if (removedPart === 0n) continue
+			for (let j = 0; j < 64; j++) {
+				if ((removedPart & (1n << BigInt(j))) !== 0n) {
+					const typeId = i * 64 + j
+					this._clearComponentMaskBits(typeId, chunkId, indexInChunk)
+				}
+			}
+		}
 	}
 
 	/**
@@ -1682,17 +1873,15 @@ export class EntityManager {
 
 		// --- 3. BULK COPY COMMON COMPONENTS ---
 		// Sort the copy requests to group by (oldChunkId, newChunkId) and then by oldIndex.
-		radixSort(
+		radixSort4x64(
 			this._copyBatchSortKeys.subarray(0, count),
 			this._copyBatchOldIndices.subarray(0, count),
 			this._copyBatchNewIndices.subarray(0, count),
 			this._copyBatchEntityIds.subarray(0, count),
-			null,
 			this._tempCopyBatchSortKeys.subarray(0, count),
 			this._tempCopyBatchOldIndices.subarray(0, count),
 			this._tempCopyBatchNewIndices.subarray(0, count),
 			this._tempCopyBatchEntityIds.subarray(0, count),
-			null,
 		)
 
 		let copyIdx = 0
@@ -1762,6 +1951,16 @@ export class EntityManager {
 			this._moveBatchNewIndices,
 			count,
 		)
+
+		// --- 4b. Clear mask bits for removed components on each new location.
+		// handleEntitiesMovedInBatch copies ALL mask bits, including those for removed
+		// components. Clear them so stale state-mask bits don't linger.
+		for (let i = 0; i < count; i++) {
+			const newPackedLocation = this._moveBatchNewPackedLocations[i]
+			const newChunkId = newPackedLocation & 0xffff
+			const newIndexInChunk = this._moveBatchNewIndices[i]
+			this._clearRemovedComponentMaskBits(removedMask, newChunkId, newIndexInChunk)
+		}
 
 		// --- 5. REMOVAL PASS (Batched by source chunk) ---
 		// The copy batch arrays are now sorted by oldChunkId, so we can iterate
@@ -1868,8 +2067,8 @@ export class EntityManager {
 			const typeID = this.componentTypesScratch[i]
 			const info = Schema.componentInfo[typeID]
 			const propArrays = {}
-			for (const propKey of info.propertyKeys) {
-				const constructor = info.properties[propKey].arrayConstructor
+			for (const propKey of info.propOrder) {
+				const constructor = info.propLayout[propKey].arrayConstructor
 				const buffer = new SharedArrayBuffer(capacity * constructor.BYTES_PER_ELEMENT)
 				propArrays[propKey] = new constructor(buffer)
 			}
@@ -1913,7 +2112,7 @@ export class EntityManager {
 			const space = entityStore.chunkCapacities[chunkId] - entityStore.chunkSizes[chunkId]
 			if (space > 0) {
 				const allocatedInBlock = Math.min(remaining, space)
-				if (blockCount >= this._allocatedBlockCapacity) this._resizeAllocatedBlockArrays()
+				if (blockCount >= this._allocatedBlockCapacity) this._resizeAllocatedBlockArrays(numToAllocate)
 				this._allocatedBlockChunkIds[blockCount] = chunkId
 				this._allocatedBlockStartIndices[blockCount] = entityStore.chunkSizes[chunkId]
 				this._allocatedBlockCounts[blockCount] = allocatedInBlock
@@ -1929,7 +2128,7 @@ export class EntityManager {
 			const newChunkId = this._getNewChunk(archetypeId)
 			const allocatedInBlock = Math.min(remaining, entityStore.chunkCapacities[newChunkId])
 
-			if (blockCount >= this._allocatedBlockCapacity) this._resizeAllocatedBlockArrays()
+			if (blockCount >= this._allocatedBlockCapacity) this._resizeAllocatedBlockArrays(numToAllocate)
 			this._allocatedBlockChunkIds[blockCount] = newChunkId
 			this._allocatedBlockStartIndices[blockCount] = 0
 			this._allocatedBlockCounts[blockCount] = allocatedInBlock
@@ -1947,9 +2146,9 @@ export class EntityManager {
 		return blockCount
 	}
 
-	_resizeAllocatedBlockArrays() {
+	_resizeAllocatedBlockArrays(requiredCapacity) {
 		const oldCapacity = this._allocatedBlockCapacity
-		const newCapacity = oldCapacity * 2
+		const newCapacity = computeResizeCapacity(requiredCapacity)
 		console.warn(`[EntityManager] Resizing allocated block arrays from ${oldCapacity} to ${newCapacity}.`)
 		this._allocatedBlockCapacity = newCapacity
 		const newChunkIds = new Uint16Array(newCapacity)
@@ -2046,8 +2245,8 @@ export class EntityManager {
 		const destSoaArrays = chunkData[typeID]
 
 		// Iterate through flattened properties to write data.
-		for (const propKey of info.propertyKeys) {
-			const propInfo = info.properties[propKey]
+		for (const propKey of info.propOrder) {
+			const propInfo = info.propLayout[propKey]
 
 			const readOffset = componentBaseOffset + propInfo.offset
 			let value
@@ -2124,7 +2323,7 @@ export class EntityManager {
 				const propArrays = oldComponentData[typeId]
 
 				// Zero-out the reused buffers for safety.
-				for (const propKey of info.propertyKeys) {
+				for (const propKey of info.propOrder) {
 					const buffer = propArrays[propKey]
 					if (buffer instanceof BigInt64Array || buffer instanceof BigUint64Array) {
 						buffer.fill(0n)
@@ -2148,8 +2347,8 @@ export class EntityManager {
 			} else {
 				// --- ALLOCATE PATH (Component is new to this chunk) ---
 				const propArrays = {}
-				for (const propKey of info.propertyKeys) {
-					const constructor = info.properties[propKey].arrayConstructor
+				for (const propKey of info.propOrder) {
+					const constructor = info.propLayout[propKey].arrayConstructor
 					const buffer = new SharedArrayBuffer(capacity * constructor.BYTES_PER_ELEMENT)
 					propArrays[propKey] = new constructor(buffer)
 				}
@@ -2231,7 +2430,7 @@ export class EntityManager {
 		// Allocate the per-component-type dirty tick buffer.
 		const count = componentCount ?? componentIdArray.length
 
-		// --- NEW: Allocate all narrow-phase reactivity buffers ---
+		// --- Allocate all narrow-phase reactivity buffers ---
 		const reactivityData = new Array(MAX_COMPONENTS)
 		let trackableCount = 0
 		for (let i = 0; i < count; i++) {
@@ -2270,11 +2469,17 @@ export class EntityManager {
 		if (!versionArray) {
 			return
 		}
-		// Non-atomic read/write is safe here. This method is only called from the
-		// CommandBufferExecutor, which runs single-threaded on the main thread.
-		// We only need to write if the new version is greater.
-		if (version > versionArray[indexInArchetype]) {
-			versionArray[indexInArchetype] = version
+		// This is now an atomic "set if greater" to be consistent with the read path
+		// and future-proof for potential parallel command buffer execution or direct
+		// worker writes via the Kernel API.
+		let oldValue = Atomics.load(versionArray, indexInArchetype)
+		// This is a standard lock-free pattern to "set if greater".
+		while (version > oldValue) {
+			const result = Atomics.compareExchange(versionArray, indexInArchetype, oldValue, version)
+			// If the exchange was successful (we won the race), we're done.
+			if (result === oldValue) break
+			// If it failed, another thread set a new value. We loop and try again with the new value.
+			oldValue = result
 		}
 	}
 
@@ -2309,10 +2514,6 @@ export class EntityManager {
 			this._updateArchetypeTick(versionArray, indexInArchetype, version)
 		}
 	}
-
-	// =================================================================
-	// NEW PUBLIC API - NARROW-PHASE DIRTY TRACKING
-	// =================================================================
 
 	markEntityDirty(chunkId, indexInChunk, componentTypeId, version) {
 		const info = Schema.componentInfo[componentTypeId]
@@ -2521,8 +2722,8 @@ export class EntityManager {
 		let dataOffset = reader.offset
 		for (const typeId of componentTypeIDs) {
 			const info = Schema.componentInfo[typeId]
-			for (const propKey of info.propertyKeys) {
-				const propInfo = info.properties[propKey]
+			for (const propKey of info.propOrder) {
+				const propInfo = info.propLayout[propKey]
 
 				const bytesPerElement = propInfo.arrayConstructor.BYTES_PER_ELEMENT
 
@@ -2582,7 +2783,7 @@ export class EntityManager {
 			for (const typeId of componentTypeIDs) {
 				const destSoaArrays = entityStore.chunkComponentData[chunkId][typeId]
 
-				for (const propKey of Schema.componentInfo[typeId].propertyKeys) {
+				for (const propKey of Schema.componentInfo[typeId].propOrder) {
 					const destArray = destSoaArrays[propKey]
 					const fullSourceView = sourcePropertyViews[viewIndex++]
 					const propMap = this.entityMaskManager.initialStateMap.get(typeId)
@@ -2665,14 +2866,8 @@ export class EntityManager {
 		payloadBaseOffset,
 		resolutionMap,
 		version,
-		isSilent,
 		isAddComponent = false,
 	) {
-		const componentNamesForLog = this.getComponentTypeIDsForArchetype(archetypeId, this.componentTypesScratch)
-		const componentNames = Array.from(this.componentTypesScratch.subarray(0, componentNamesForLog))
-			.map(id => Schema.componentNames[id])
-			.join(', ')
-
 		reader.seek(payloadBaseOffset)
 
 		// --- 1. Read Header ---
@@ -2698,15 +2893,15 @@ export class EntityManager {
 			const info = Schema.componentInfo[typeId]
 			const destSoaArrays = entityStore.chunkComponentData[chunkId][typeId]
 			const propMap = this.entityMaskManager.initialStateMap.get(typeId)
-			const hasEntityRef = info.propertyKeys.some(pk => info.properties[pk].type === 'entity')
+			const hasEntityRef = info.propOrder.some(pk => info.propLayout[pk].type === 'entity')
 
 			// The property-by-property path is needed for entity ref resolution OR state mask updates.
 			const needsSlowPath = propMap || (hasEntityRef && resolutionMap)
 
 			if (needsSlowPath) {
 				// SLOW PATH: This component has entity refs to resolve or state masks to update.
-				for (const propKey of info.propertyKeys) {
-					const propInfo = info.properties[propKey]
+				for (const propKey of info.propOrder) {
+					const propInfo = info.propLayout[propKey]
 					const bytesPerElement = propInfo.arrayConstructor.BYTES_PER_ELEMENT
 
 					// Align the data offset for the current property.
@@ -2744,23 +2939,21 @@ export class EntityManager {
 					dataBlockOffset += bytesPerElement * count // count is 1
 
 					// If this property drives a state mask, update the masks now.
-					if (valueMap && !isSilent && (isAddComponent || oldValue !== newValue)) {
-						if (!isAddComponent) {
-							const oldMaskId = valueMap.get(oldValue)
-							if (oldMaskId !== undefined) {
-								this.entityMaskManager.clearBit(oldMaskId, chunkId, indexInChunk)
-							}
+					if (valueMap && !isAddComponent) {
+						const oldMaskId = valueMap.get(oldValue)
+						if (oldMaskId !== undefined) {
+							this.entityMaskManager.clearBit(oldMaskId, chunkId, indexInChunk)
 						}
-						const newMaskId = valueMap.get(newValue)
-						if (newMaskId !== undefined) {
-							this.entityMaskManager.setBit(newMaskId, chunkId, indexInChunk)
-						}
+					}
+					const newMaskId = valueMap?.get(newValue)
+					if (newMaskId !== undefined) {
+						this.entityMaskManager.setBit(newMaskId, chunkId, indexInChunk)
 					}
 				}
 			} else {
 				// FAST PATH: No entity references. bulk copy.
-				for (const propKey of info.propertyKeys) {
-					const propInfo = info.properties[propKey]
+				for (const propKey of info.propOrder) {
+					const propInfo = info.propLayout[propKey]
 					const bytesPerElement = propInfo.arrayConstructor.BYTES_PER_ELEMENT
 
 					// Align the data offset for the current property.
@@ -2771,23 +2964,117 @@ export class EntityManager {
 					}
 
 					const sourceView = new propInfo.arrayConstructor(reader.buffer, dataBlockOffset, count) // count is 1
-					this._copyTypedArrayBlock(destSoaArrays[propKey], indexInChunk, sourceView, 0, count)
+					destSoaArrays[propKey].set(sourceView, indexInChunk)
 					dataBlockOffset += bytesPerElement * count // count is 1
 				}
 			}
 		}
 
 		// --- 4. Handle Dirty Tracking ---
-		if (!isSilent) {
-			// Mark all components in the payload as dirty for broad-phase queries.
-			for (const typeId of componentTypeIDs) this.markComponentDirty(chunkId, typeId, version)
+		// Mark all components in the payload as dirty for broad-phase queries.
+		for (const typeId of componentTypeIDs) this.markComponentDirty(chunkId, typeId, version)
 
-			// Narrow-phase marking only for trackable components in the payload.
-			const trackableIds = entityStore.archetypeTrackableComponentIds[archetypeId]
-			for (const typeId of trackableIds) {
-				this.markEntityDirty(chunkId, indexInChunk, typeId, version)
+		// Narrow-phase marking only for trackable components in the payload.
+		const trackableIds = entityStore.archetypeTrackableComponentIds[archetypeId]
+		for (const typeId of trackableIds) {
+			this.markEntityDirty(chunkId, indexInChunk, typeId, version)
+		}
+	}
+
+	_setComponentsDataFromSoaBufferAtLocationSilent(
+		chunkId,
+		indexInChunk,
+		entityId,
+		archetypeId,
+		reader,
+		payloadBaseOffset,
+		resolutionMap,
+		version,
+		isAddComponent = false,
+	) {
+		reader.seek(payloadBaseOffset)
+
+		// --- 1. Read Header ---
+		const count = reader.readU32() // Should be 1
+		if (count !== 1) {
+			console.warn(`[EntityManager] setComponentsSilent called with a payload count of ${count}. Expected 1.`)
+		}
+
+		// The serializer adds padding to align the data block to 8 bytes.
+		// The reader must skip this same amount of padding.
+		const dataAlignment = 8
+		const padding = (dataAlignment - (reader.offset % dataAlignment)) % dataAlignment
+		reader.offset += padding
+
+		// --- 2. Get Layout from Archetype ---
+		const componentCount = this.getComponentTypeIDsForArchetype(archetypeId, this.componentTypesScratch)
+		const componentTypeIDs = this.componentTypesScratch.subarray(0, componentCount)
+
+		// --- 3. Blit Data (memcpy-style) ---
+		let dataBlockOffset = reader.offset
+		for (const typeId of componentTypeIDs) {
+			const info = Schema.componentInfo[typeId]
+			const destSoaArrays = entityStore.chunkComponentData[chunkId][typeId]
+			const propMap = this.entityMaskManager.initialStateMap.get(typeId)
+			const hasEntityRef = info.propOrder.some(pk => info.propLayout[pk].type === 'entity')
+
+			// Silent mode: no dirty tracking, no state mask updates. Entity ref resolution
+			// still needed for entity-type properties (patch placeholder IDs).
+			const needsSlowPath = hasEntityRef && resolutionMap
+
+			if (needsSlowPath) {
+				// SLOW PATH: Entity references need patching, but no mask/dirty updates.
+				for (const propKey of info.propOrder) {
+					const propInfo = info.propLayout[propKey]
+					const bytesPerElement = propInfo.arrayConstructor.BYTES_PER_ELEMENT
+
+					// Align the data offset for the current property.
+					const alignment = bytesPerElement
+					if (alignment > 0 && dataBlockOffset % alignment !== 0) {
+						dataBlockOffset += alignment - (dataBlockOffset % alignment)
+					}
+
+					let newValue
+					if (propInfo.type === 'entity' && resolutionMap) {
+						const placeholderId = reader.view.getBigUint64(dataBlockOffset, true)
+						if (placeholderId >> 63n === 1n) {
+							const placeholderIndex = Number(placeholderId & 0xffffffffn)
+							const resolvedId = resolutionMap.get(placeholderIndex)
+							// Check for the "doomed" bit (bit 62).
+							if ((resolvedId & (1n << 62n)) !== 0n) {
+								newValue = 0n // The placeholder was destroyed in the same frame. Resolve to null.
+							} else {
+								newValue = resolvedId ?? 0n // If not doomed, use the ID (or 0n if not found).
+							}
+						} else {
+							newValue = placeholderId // It's a regular entity ID.
+						}
+					} else {
+						newValue = this._readValue(reader.view, dataBlockOffset, propInfo.type)
+					}
+					destSoaArrays[propKey][indexInChunk] = newValue
+					dataBlockOffset += bytesPerElement * count // count is 1
+				}
+			} else {
+				// FAST PATH: No entity references. bulk copy.
+				for (const propKey of info.propOrder) {
+					const propInfo = info.propLayout[propKey]
+					const bytesPerElement = propInfo.arrayConstructor.BYTES_PER_ELEMENT
+
+					// Align the data offset for the current property.
+					const alignment = bytesPerElement
+					if (alignment > 0 && dataBlockOffset % alignment !== 0) {
+						// prettier-ignore
+						dataBlockOffset += alignment - (dataBlockOffset % alignment);
+					}
+
+					const sourceView = new propInfo.arrayConstructor(reader.buffer, dataBlockOffset, count) // count is 1
+					destSoaArrays[propKey].set(sourceView, indexInChunk)
+					dataBlockOffset += bytesPerElement * count // count is 1
+				}
 			}
 		}
+		// Silent mode: no dirty tracking, no state mask updates.
 	}
 
 	/**
@@ -2833,7 +3120,7 @@ export class EntityManager {
 	 * @param {number} version The current game version.
 	 * @returns {boolean} True on success.
 	 */
-	setComponentsDataImmediate(entityId, payload, version, isSilent = false) {
+	setComponentsDataImmediate(entityId, payload, version) {
 		if (!this.isEntityActive(entityId)) return false
 		// 1. Get location data without allocating an object.
 		const entityIndex = Number(entityId & 0xffffffffn)
@@ -2882,8 +3169,70 @@ export class EntityManager {
 			0,
 			null,
 			version,
-			isSilent,
 			false, // isAddComponent
+		)
+		return true
+	}
+
+	/**
+	 * Immediate-mode method to set the data for a batch of components silently.
+	 * Does not update dirty tracking or state masks.
+	 * @param {bigint} entityId The entity to modify.
+	 * @param {object} payload The compiled payload from PayloadCompiler.
+	 * @param {number} version The current game version.
+	 * @returns {boolean} True on success.
+	 */
+	setComponentsDataImmediateSilent(entityId, payload, version) {
+		if (!this.isEntityActive(entityId)) return false
+		// 1. Get location data without allocating an object.
+		const entityIndex = Number(entityId & 0xffffffffn)
+		const packedLocation = entityStore.entityPackedLocations[entityIndex]
+		if (packedLocation === 0) return false // Entity not in a chunk.
+
+		const chunkId = packedLocation & 0xffff
+		const indexInChunk = entityStore.entityIndicesInChunk[entityIndex]
+
+		// 2. Use the reusable immediate-mode buffer.
+		const buffer = this.immediateBuffer
+		buffer.reset()
+
+		const count = 1 // Immediate mode always sets for a single entity.
+
+		// Write header
+		buffer.writeU32(count)
+
+		// Add padding
+		const dataAlignment = 8
+		const padding = (dataAlignment - (buffer.offset % dataAlignment)) % dataAlignment
+		for (let i = 0; i < padding; i++) {
+			buffer.writeU8(0)
+		}
+
+		// Write data blocks by copying slices
+		for (const item of payload.layout) {
+			const sourceBuffer = payload.buffers[item.componentName][item.propKey]
+			// This allocation is a minor trade-off for using the existing SoA-based executor method.
+			// It's a small, short-lived view for a single entity's property.
+			const sliceView = new Uint8Array(sourceBuffer.buffer, sourceBuffer.byteOffset, count * item.bytesPerElement)
+			buffer.writeBuffer(sliceView)
+		}
+
+		// 3. Use the reusable reader.
+		const reader = this.immediateReader
+		reader.setBuffer(buffer)
+
+		// 4. Call the silent executor with the non-allocating location data.
+		this._setComponentsDataFromSoaBufferAtLocationSilent(
+			chunkId,
+			indexInChunk,
+			entityId,
+			payload.archetypeId,
+			reader,
+			0,
+			null,
+			version,
+			false, // isAddComponent
+			//! specialize
 		)
 		return true
 	}

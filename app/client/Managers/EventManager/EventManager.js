@@ -217,7 +217,7 @@ export class InstantEventChannel {
 			if (sourceArray) {
 				this.buffers[propKey].set(sourceArray.subarray(0, count), startIndex)
 			} else {
-				console.warn(`pushBatch: Missing property array for "${propKey}" in event batch. Data will be zeroed.`)
+				console.warn(`pushBatch: Missing property array for "${propKey}" in event batch. Old buffer data retained (stale).`)
 			}
 		}
 	}
@@ -256,9 +256,10 @@ export class InstantEventChannel {
 			if (sourceArray) {
 				this.buffers[propKey].set(sourceArray.subarray(0, count), startIndex)
 			} else {
-				// If a property is missing from the batch, its data in the channel will be
-				// undefined/zero for this batch. This is a developer error, so we warn.
-				console.warn(`pushBatchAtomic: Missing property array for "${propKey}" in event batch.`)
+				// If a property is missing from the batch, its data in the channel retains
+				// the old buffer contents (stale) for this batch. This is a developer error,
+				// so we warn.
+				console.warn(`pushBatchAtomic: Missing property array for "${propKey}" in event batch. Old buffer data retained (stale).`)
 			}
 		}
 	}

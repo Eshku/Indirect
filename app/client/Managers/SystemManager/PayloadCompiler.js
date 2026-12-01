@@ -70,11 +70,10 @@ const Schema = await import(`@managers/ComponentManager/ComponentSchema.js`)
 const { MAX_COMPONENTS } = await import(`@managers/ComponentManager/ComponentSchema.js`)
 const { entityStore } = await import(`@managers/EntityManager/EntityManager.js`)
 
-class PayloadCompiler {
+	class PayloadCompiler {
 	init(engine) {
 		this.entityManager = engine.entityManager
 		this.prefabManager = engine.prefabManager
-		this.sharedDataManager = engine.sharedDataManager
 		this.componentManager = engine.componentManager
 
 		this.componentTypesScratch = new Uint16Array(MAX_COMPONENTS)
@@ -107,14 +106,15 @@ class PayloadCompiler {
 			}
 			componentDataObject = { ...prefabData } // Create a mutable copy
 		} else if (typeof source === 'object' && source !== null) {
-			componentDataObject = source
+			// Create a shallow copy to ensure we don't mutate the original source object when applying overrides.
+			componentDataObject = { ...source }
 		} else {
 			throw new TypeError('PayloadCompiler.compile: First argument must be a prefab name or a component object.')
 		}
 
 		// --- 2. Override Application ---
-		// If the source was a prefab, apply the `options.overrides`.
-		if (typeof source === 'string' && Object.keys(overrides).length > 0) {
+		// Apply overrides regardless of the source type.
+		if (Object.keys(overrides).length > 0) {
 			const nameMap = Object.keys(componentDataObject).reduce((map, key) => {
 				map[key.toLowerCase()] = key
 				return map
@@ -166,8 +166,6 @@ class PayloadCompiler {
 		const archetypeId = this.entityManager.getArchetype(componentDataMap.keys())
 		const componentCount = this.entityManager.getComponentTypeIDsForArchetype(archetypeId, this.componentTypesScratch)
 
-		// --- DEBUG LOG ---
-
 		// Make a copy of the component IDs. This makes the payload self-contained and ensures
 		// that the `serialize` closure captures a stable list, unaffected by subsequent
 		// calls to `compile()` that would overwrite the shared `componentTypesScratch` buffer.
@@ -179,8 +177,8 @@ class PayloadCompiler {
 		for (const typeId of componentTypeIDs) {
 			const info = Schema.componentInfo[typeId]
 			const componentName = Schema.componentNames[typeId]
-			for (const propKey of info.propertyKeys) {
-				const propInfo = info.properties[propKey]
+			for (const propKey of info.propOrder) {
+				const propInfo = info.propLayout[propKey]
 
 
 				const bytesPerElement = propInfo.arrayConstructor.BYTES_PER_ELEMENT
@@ -227,7 +225,7 @@ class PayloadCompiler {
 			const compiledDefaults = Schema.compiledDefaults[typeId]
 			const initialData = componentDataMap.get(typeId) || {}
 
-			for (const propKey of info.propertyKeys) {
+			for (const propKey of info.propOrder) {
 				if (!buffers[componentName] || !buffers[componentName][propKey]) continue
 				const value = initialData[propKey] ?? compiledDefaults[propKey]
 				const buffer = buffers[componentName][propKey]
@@ -257,7 +255,6 @@ class PayloadCompiler {
 
 	_createIdMapFromData(componentsInput) {
 		const perEntityDataMap = new Map()
-		const prototypeData = {}
 
 		if (!componentsInput) return perEntityDataMap
 
@@ -279,34 +276,7 @@ class PayloadCompiler {
 			// Step 2: Interpret the fully-specified high-level data into low-level raw data.
 			const rawData = interpret(typeId, resolvedData)
 
-			const perEntityPart = {}
-			const sharedPart = {}
-			let hasSharedPart = false
-
-			// Separate shared and per-entity properties
-			for (const propKey in rawData) {
-				if (info.sharedProperties.includes(propKey)) {
-					sharedPart[propKey] = rawData[propKey]
-					hasSharedPart = true
-				} else {
-					perEntityPart[propKey] = rawData[propKey]
-				}
-			}
-
-			if (hasSharedPart) {
-				const sharedDataIndex = this.sharedDataManager.getOrCreateSharedDataIndex(typeId, sharedPart)
-				prototypeData[typeId] = sharedDataIndex
-			}
-			perEntityDataMap.set(typeId, perEntityPart)
-		}
-
-		// Get a single prototypeId for the entire collection of shared data.
-		const prototypeId = this.sharedDataManager.getOrCreatePrototype(prototypeData)
-
-		// Inject the prototypeId into every component that has shared properties.
-		for (const typeIdStr in prototypeData) {
-			const componentTypeId = Number(typeIdStr)
-			perEntityDataMap.get(componentTypeId).prototypeId = prototypeId
+			perEntityDataMap.set(typeId, rawData)
 		}
 
 		return perEntityDataMap

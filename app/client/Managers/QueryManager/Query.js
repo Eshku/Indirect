@@ -179,6 +179,9 @@ export class Query {
 					const reactiveIndices = this._reactiveIndicesByArchetype[archetypeId]
 					if (reactiveIndices?.modified) {
 						for (const index of reactiveIndices.modified) {
+							// Use Atomics.load for thread safety. While the main thread is reading this,
+							// a worker thread could be concurrently writing to it via `Kernel.markDirty()`.
+							// Atomics ensures the read is not torn and that writes from other threads are visible.
 							if (Atomics.load(archetypeDirtyVersions, index) > lastVersion) {
 								isDirtyForQuery = true
 								break
@@ -195,6 +198,9 @@ export class Query {
 						const reactiveIndices = this._reactiveIndicesByArchetype[archetypeId]
 						if (reactiveIndices?.added) {
 							for (const index of reactiveIndices.added) {
+								// Use Atomics.load for thread safety. The write path in EntityManager._logStructuralChange
+								// uses an atomic "set if greater" operation. This atomic read ensures we get a consistent
+								// value, preventing data races if, for example, the command buffer were ever parallelized.
 								if (Atomics.load(addedVersions, index) > lastVersion) {
 									isDirtyForQuery = true
 									break
@@ -214,6 +220,9 @@ export class Query {
 							const versionSlot = version % DIRTY_HISTORY_LENGTH
 							const maskOffset = versionSlot * MASK_PARTS
 							for (let part = 0; part < MASK_PARTS; part++) {
+								// Use Atomics.load for thread safety. The write path in EntityManager._logStructuralChange
+								// uses Atomics.or to set bits in this mask. This atomic read ensures we get a consistent
+								// value and prevents data races.
 								if ((Atomics.load(removedMasksRing, maskOffset + part) & this._removedMask[part]) !== 0n) {
 									isDirtyForQuery = true
 									break

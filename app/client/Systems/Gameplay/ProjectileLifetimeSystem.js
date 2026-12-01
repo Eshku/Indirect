@@ -1,46 +1,57 @@
 const { engine } = await import(`@client/Engine.js`)
 const { ecs } = engine.getManagers()
 
+import {
+	getQuery,
+	getComponentData,
+	getMaskId,
+	createScratchBuffer,
+	getIndicesFromMask,
+	clearBit,
+	setBit,
+	markEntityDirty,
+	markComponentDirty,
+} from '@core/systemAPI.js'
+
 const { playerProjectile, velocity, range, distanceTraveled, lifecycleState, visibility, tint } = ecs.getComponentIDs()
 const LIFECYCLE = ecs.getConstantsForProperty(lifecycleState, 'state')
 
 /**
- * Manages the lifecycle of projectiles with a limited range.
- * It updates their distance traveled and marks them as 'DYING' when they exceed their range.
+ * Manages the lifecycle of projectiles with a limited range: updates their distance
+ * traveled and marks them DEAD when they exceed their range (projectiles pool
+ * instantly, no death animation).
  */
-export class ProjectileLifetimeSystem {
-	static dependencies = {
-		update: {
-			reads: [velocity, range],
-			writes: [distanceTraveled, lifecycleState, visibility, tint],
-		},
-	}
 
-	init() {
-		this.query = this.getQuery({
-			with: [playerProjectile, velocity, range, distanceTraveled, lifecycleState, visibility, tint],
-		})
-		this.isActiveMaskId = this.getMaskId('isActive')
-		this.isDeadMaskId = this.getMaskId('isDead')
-		this.scratchBuffer = this.createScratchBuffer()
-	}
+const query = getQuery({
+	with: [playerProjectile, velocity, range, distanceTraveled, lifecycleState, visibility, tint],
+})
 
-	update({ deltaTime }) {
-		const chunkIds = this.query.getChunks()
+let isActiveMaskId = getMaskId('isActive')
+let isDeadMaskId = getMaskId('isDead')
+let scratchBuffer = createScratchBuffer()
+
+ecs.registerTask({
+	name: 'ProjectileLifetime',
+	frequency: 'logic',
+	type: 'main_thread',
+	reads: [velocity, range],
+	writes: [distanceTraveled, lifecycleState, visibility, tint],
+	function: ({ deltaTime }) => {
+		const chunkIds = query.getChunks()
 
 		for (let i = 0; i < chunkIds.length; i++) {
 			const chunkId = chunkIds[i]
-			const velocities = this.getComponentData(chunkId, velocity)
-			const ranges = this.getComponentData(chunkId, range)
-			const distances = this.getComponentData(chunkId, distanceTraveled)
-			const states = this.getComponentData(chunkId, lifecycleState)
-			const visibilities = this.getComponentData(chunkId, visibility)
-			const tints = this.getComponentData(chunkId, tint)
+			const velocities = getComponentData(chunkId, velocity)
+			const ranges = getComponentData(chunkId, range)
+			const distances = getComponentData(chunkId, distanceTraveled)
+			const states = getComponentData(chunkId, lifecycleState)
+			const visibilities = getComponentData(chunkId, visibility)
+			const tints = getComponentData(chunkId, tint)
 			let wasChunkModified = false
 
-			const activeCount = this.getIndicesFromMask(this.isActiveMaskId, chunkId, this.scratchBuffer)
+			const activeCount = getIndicesFromMask(isActiveMaskId, chunkId, scratchBuffer)
 			for (let j = 0; j < activeCount; j++) {
-				const indexInChunk = this.scratchBuffer[j]
+				const indexInChunk = scratchBuffer[j]
 
 				const speed = Math.sqrt(velocities.x[indexInChunk] ** 2 + velocities.y[indexInChunk] ** 2)
 				distances.value[indexInChunk] += speed * deltaTime
@@ -48,8 +59,8 @@ export class ProjectileLifetimeSystem {
 				if (distances.value[indexInChunk] >= ranges.value[indexInChunk]) {
 					// Projectiles are instantly pooled, they do not have a death animation.
 					// We transition them from ACTIVE to DEAD for the PoolingSystem to handle.
-					this.clearBit(this.isActiveMaskId, chunkId, indexInChunk)
-					this.setBit(this.isDeadMaskId, chunkId, indexInChunk)
+					clearBit(isActiveMaskId, chunkId, indexInChunk)
+					setBit(isDeadMaskId, chunkId, indexInChunk)
 					states.state[indexInChunk] = LIFECYCLE.DEAD
 
 					// Also make them invisible and reset their tint immediately.
@@ -59,18 +70,18 @@ export class ProjectileLifetimeSystem {
 					tints.b[indexInChunk] = 1.0
 					tints.a[indexInChunk] = 1.0
 
-					this.markEntityDirty(chunkId, indexInChunk, lifecycleState)
-					this.markEntityDirty(chunkId, indexInChunk, visibility)
-					this.markEntityDirty(chunkId, indexInChunk, tint)
+					markEntityDirty(chunkId, indexInChunk, lifecycleState)
+					markEntityDirty(chunkId, indexInChunk, visibility)
+					markEntityDirty(chunkId, indexInChunk, tint)
 					wasChunkModified = true
 				}
 			}
 
 			if (wasChunkModified) {
-				this.markComponentDirty(chunkId, lifecycleState)
-				this.markComponentDirty(chunkId, visibility)
-				this.markComponentDirty(chunkId, tint)
+				markComponentDirty(chunkId, lifecycleState)
+				markComponentDirty(chunkId, visibility)
+				markComponentDirty(chunkId, tint)
 			}
 		}
-	}
-}
+	},
+})

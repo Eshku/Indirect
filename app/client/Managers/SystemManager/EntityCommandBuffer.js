@@ -54,6 +54,46 @@ export class EntityCommandBuffer {
 
 		this.placeholderIdCounter = 0n
 		this.sortableBuffer = new SortableCommandBuffer()
+
+		// Per-frame command counter (metrics only, no limit enforced).
+		this._commandsThisFrame = 0
+		this._maxCommandCount = 0
+
+		// Tracks whether any structural (archetype-changing) command was recorded this frame.
+		// Data-only commands (SET_*) don't change archetype and don't require sorting.
+		// This enables skipping the radix sort + structural passes on frames with only data writes.
+		this._hasStructuralCommands = false
+	}
+
+	/**
+	 * Whether any structural (archetype-changing) command was recorded this frame.
+	 * When false, the sort and structural passes can be skipped — data-only commands
+	 * are independent per entity and can be applied in any order.
+	 * @type {boolean}
+	 */
+	get hasStructuralCommands() {
+		return this._hasStructuralCommands
+	}
+
+	/**
+	 * Records a sortable command.
+	 * @private
+	 */
+	_recordCommand(key, offset, length, opAndType, generation) {
+		this._commandsThisFrame++
+		this.sortableBuffer.add(key, offset, length, opAndType, generation)
+
+		// Track structural commands. opCode is in the upper 16 bits of opAndType.
+		// Data-only opcodes (SET_*) don't change archetype — everything else does.
+		const opCode = opAndType >> 16
+		if (
+			opCode !== OpCodes.SET_COMPONENTS &&
+			opCode !== OpCodes.SET_COMPONENTS_SILENT &&
+			opCode !== OpCodes.SET_ENTITIES &&
+			opCode !== OpCodes.SET_ENTITIES_SILENT
+		) {
+			this._hasStructuralCommands = true
+		}
 	}
 
 	addComponent(entityId, payload, layer = 0) {
@@ -83,7 +123,7 @@ export class EntityCommandBuffer {
 		// The opAndType stores the payload's archetype ID for the data write pass.
 		const opAndType = (OpCodes.ADD_COMPONENT << 16) | payload.archetypeId
 
-		this.sortableBuffer.add(key, payloadOffset, payloadLength, opAndType, generation)
+		this._recordCommand(key, payloadOffset, payloadLength, opAndType, generation)
 	}
 
 	addComponentSilent(entityId, payload, layer = 0) {
@@ -108,7 +148,7 @@ export class EntityCommandBuffer {
 		const key = SortableCommandBuffer.encodeKey(phase, layer, entityIndex, subKey)
 		const opAndType = (OpCodes.ADD_COMPONENT_SILENT << 16) | payload.archetypeId
 
-		this.sortableBuffer.add(key, payloadOffset, payloadLength, opAndType, generation)
+		this._recordCommand(key, payloadOffset, payloadLength, opAndType, generation)
 	}
 
 	/**
@@ -128,7 +168,7 @@ export class EntityCommandBuffer {
 		const subKey = isPlaceholder ? 1 << 15 : 0 // Subkey 0, but with placeholder flag if needed.
 		const key = SortableCommandBuffer.encodeKey(phase, layer, entityIndex, subKey)
 		const opAndType = (OpCodes.ADD_COMPONENTS << 16) | payload.archetypeId
-		this.sortableBuffer.add(key, payloadOffset, payloadLength, opAndType, generation)
+		this._recordCommand(key, payloadOffset, payloadLength, opAndType, generation)
 	}
 
 	addComponentsSilent(entityId, payload, layer = 0) {
@@ -142,7 +182,7 @@ export class EntityCommandBuffer {
 		const subKey = isPlaceholder ? 1 << 15 : 0
 		const key = SortableCommandBuffer.encodeKey(phase, layer, entityIndex, subKey)
 		const opAndType = (OpCodes.ADD_COMPONENTS_SILENT << 16) | payload.archetypeId
-		this.sortableBuffer.add(key, payloadOffset, payloadLength, opAndType, generation)
+		this._recordCommand(key, payloadOffset, payloadLength, opAndType, generation)
 	}
 
 	/**
@@ -163,7 +203,7 @@ export class EntityCommandBuffer {
 		const subKey = isPlaceholder ? 1 | (1 << 15) : 1
 		const key = SortableCommandBuffer.encodeKey(phase, layer, entityIndex, subKey)
 		const opAndType = (OpCodes.SET_COMPONENTS << 16) | payload.archetypeId
-		this.sortableBuffer.add(key, payloadOffset, payloadLength, opAndType, generation)
+		this._recordCommand(key, payloadOffset, payloadLength, opAndType, generation)
 	}
 
 	/**
@@ -185,7 +225,7 @@ export class EntityCommandBuffer {
 		const subKey = isPlaceholder ? 1 | (1 << 15) : 1 // Subkey 1 for data changes
 		const key = SortableCommandBuffer.encodeKey(phase, layer, entityIndex, subKey)
 		const opAndType = (OpCodes.SET_COMPONENTS_SILENT << 16) | payload.archetypeId
-		this.sortableBuffer.add(key, payloadOffset, payloadLength, opAndType, generation)
+		this._recordCommand(key, payloadOffset, payloadLength, opAndType, generation)
 	}
 
 	/**
@@ -213,7 +253,26 @@ export class EntityCommandBuffer {
 			const subKey = isPlaceholder ? 1 | (1 << 15) : 1 // Subkey 1 for data changes
 			const key = SortableCommandBuffer.encodeKey(phase, layer, entityIndex, subKey)
 			const opAndType = (OpCodes.SET_COMPONENTS << 16) | payload.archetypeId
-			this.sortableBuffer.add(key, payloadOffset, payloadLength, opAndType, generation)
+			this._recordCommand(key, payloadOffset, payloadLength, opAndType, generation)
+		}
+	}
+
+	setEntitiesSilent(entityIds, payload, layer = 0) {
+		const count = entityIds.length
+		if (count === 0) return
+
+		const { payloadOffset, payloadLength } = this._writeSingleEntityPayload(payload)
+
+		for (const entityId of entityIds) {
+			const isPlaceholder = entityId >> 63n === 1n
+			const phase = SortPhase.MODIFY
+			const entityIndex = Number(entityId & 0xffffffffn)
+			const generation = isPlaceholder ? 0 : Number((entityId >> 32n) & 0x7fffffffn)
+
+			const subKey = isPlaceholder ? 1 | (1 << 15) : 1
+			const key = SortableCommandBuffer.encodeKey(phase, layer, entityIndex, subKey)
+			const opAndType = (OpCodes.SET_ENTITIES_SILENT << 16) | payload.archetypeId
+			this._recordCommand(key, payloadOffset, payloadLength, opAndType, generation)
 		}
 	}
 
@@ -246,7 +305,27 @@ export class EntityCommandBuffer {
 		const key = SortableCommandBuffer.encodeKey(SortPhase.MODIFY, layer, 0, 0)
 		const opAndType = (OpCodes.BULK_ADD_COMPONENTS << 16) | payload.archetypeId
 		// Generation is also irrelevant for bulk commands.
-		this.sortableBuffer.add(key, payloadStartOffset, payloadLength, opAndType, 0)
+		this._recordCommand(key, payloadStartOffset, payloadLength, opAndType, 0)
+	}
+
+	addComponentsToEntitiesSilent(entityIds, payload, layer = 0) {
+		const entityCount = entityIds.length
+		if (entityCount === 0) return
+
+		const payloadStartOffset = this.frameDataBuffer.offset
+
+		this.frameDataBuffer.writeU32(entityCount)
+		for (const entityId of entityIds) {
+			this.frameDataBuffer.writeU64(entityId)
+		}
+
+		this._writeSingleEntityPayloadToBuffer(payload, this.frameDataBuffer)
+
+		const payloadLength = this.frameDataBuffer.offset - payloadStartOffset
+
+		const key = SortableCommandBuffer.encodeKey(SortPhase.MODIFY, layer, 0, 0)
+		const opAndType = (OpCodes.BULK_ADD_COMPONENTS_SILENT << 16) | payload.archetypeId
+		this._recordCommand(key, payloadStartOffset, payloadLength, opAndType, 0)
 	}
 
 	removeComponent(entityId, componentTypeID, layer = 0) {
@@ -257,7 +336,18 @@ export class EntityCommandBuffer {
 		const key = SortableCommandBuffer.encodeKey(phase, layer, entityIndex, componentTypeID)
 		const opAndType = (OpCodes.REMOVE_COMPONENT << 16) | componentTypeID
 
-		this.sortableBuffer.add(key, 0, 0, opAndType, generation)
+		this._recordCommand(key, 0, 0, opAndType, generation)
+	}
+
+	removeComponentSilent(entityId, componentTypeID, layer = 0) {
+		const isPlaceholder = entityId >> 63n === 1n
+		const phase = SortPhase.MODIFY
+		const entityIndex = Number(entityId & 0xffffffffn)
+		const generation = isPlaceholder ? 0 : Number((entityId >> 32n) & 0x7fffffffn)
+		const key = SortableCommandBuffer.encodeKey(phase, layer, entityIndex, componentTypeID)
+		const opAndType = (OpCodes.REMOVE_COMPONENT_SILENT << 16) | componentTypeID
+
+		this._recordCommand(key, 0, 0, opAndType, generation)
 	}
 
 	/**
@@ -279,7 +369,15 @@ export class EntityCommandBuffer {
 
 		// --- Serialize payload ---
 		const payloadStartOffset = this.frameDataBuffer.offset
-		this.frameDataBuffer.writeU16(count)
+		this.frameDataBuffer.writeU32(count)
+
+		// 8-byte alignment padding after count header
+		const dataAlignment = 8
+		const padding = (dataAlignment - (this.frameDataBuffer.offset % dataAlignment)) % dataAlignment
+		for (let i = 0; i < padding; i++) {
+			this.frameDataBuffer.writeU8(0)
+		}
+
 		for (let i = 0; i < count; i++) {
 			this.frameDataBuffer.writeU16(idsToRemove[i])
 		}
@@ -288,7 +386,38 @@ export class EntityCommandBuffer {
 		const subKey = (isPlaceholder ? 1 << 15 : 0) | 0x7fff
 		const key = SortableCommandBuffer.encodeKey(phase, layer, entityIndex, subKey)
 		const opAndType = OpCodes.REMOVE_COMPONENTS << 16
-		this.sortableBuffer.add(key, payloadStartOffset, payloadLength, opAndType, generation)
+		this._recordCommand(key, payloadStartOffset, payloadLength, opAndType, generation)
+	}
+
+	removeComponentsSilent(entityId, componentTypeIds, layer = 0) {
+		const idsToRemove = componentTypeIds
+		const count = idsToRemove.length
+		if (count === 0) return
+
+		const isPlaceholder = entityId >> 63n === 1n
+		const phase = SortPhase.MODIFY
+		const entityIndex = Number(entityId & 0xffffffffn)
+		const generation = isPlaceholder ? 0 : Number((entityId >> 32n) & 0x7fffffffn)
+
+		const payloadStartOffset = this.frameDataBuffer.offset
+		this.frameDataBuffer.writeU32(count)
+
+		// 8-byte alignment padding after count header
+		const dataAlignment = 8
+		const padding = (dataAlignment - (this.frameDataBuffer.offset % dataAlignment)) % dataAlignment
+		for (let i = 0; i < padding; i++) {
+			this.frameDataBuffer.writeU8(0)
+		}
+
+		for (let i = 0; i < count; i++) {
+			this.frameDataBuffer.writeU16(idsToRemove[i])
+		}
+		const payloadLength = this.frameDataBuffer.offset - payloadStartOffset
+
+		const subKey = (isPlaceholder ? 1 << 15 : 0) | 0x7fff
+		const key = SortableCommandBuffer.encodeKey(phase, layer, entityIndex, subKey)
+		const opAndType = OpCodes.REMOVE_COMPONENTS_SILENT << 16
+		this._recordCommand(key, payloadStartOffset, payloadLength, opAndType, generation)
 	}
 
 	/**
@@ -308,6 +437,14 @@ export class EntityCommandBuffer {
 
 		// 1. Write counts and component IDs first for efficient executor parsing.
 		this.frameDataBuffer.writeU32(entityCount)
+
+		// 8-byte alignment padding after entity count header
+		const dataAlignment = 8
+		const padding = (dataAlignment - (this.frameDataBuffer.offset % dataAlignment)) % dataAlignment
+		for (let i = 0; i < padding; i++) {
+			this.frameDataBuffer.writeU8(0)
+		}
+
 		this.frameDataBuffer.writeU16(idsToRemoveCount)
 		for (const componentTypeId of componentTypeIds) {
 			this.frameDataBuffer.writeU16(componentTypeId)
@@ -323,7 +460,41 @@ export class EntityCommandBuffer {
 		// 3. Record a SINGLE command.
 		const key = SortableCommandBuffer.encodeKey(SortPhase.MODIFY, layer, 0, 0)
 		const opAndType = OpCodes.BULK_REMOVE_COMPONENTS << 16
-		this.sortableBuffer.add(key, payloadStartOffset, payloadLength, opAndType, 0)
+		this._recordCommand(key, payloadStartOffset, payloadLength, opAndType, 0)
+	}
+
+	removeComponentsFromEntitiesSilent(entityIds, componentTypeIds, layer = 0) {
+		const entityCount = entityIds.length
+		if (entityCount === 0) return
+
+		const idsToRemoveCount = componentTypeIds.length
+		if (idsToRemoveCount === 0) return
+
+		const payloadStartOffset = this.frameDataBuffer.offset
+
+		this.frameDataBuffer.writeU32(entityCount)
+
+		// 8-byte alignment padding after entity count header
+		const dataAlignment = 8
+		const padding = (dataAlignment - (this.frameDataBuffer.offset % dataAlignment)) % dataAlignment
+		for (let i = 0; i < padding; i++) {
+			this.frameDataBuffer.writeU8(0)
+		}
+
+		this.frameDataBuffer.writeU16(idsToRemoveCount)
+		for (const componentTypeId of componentTypeIds) {
+			this.frameDataBuffer.writeU16(componentTypeId)
+		}
+
+		for (const entityId of entityIds) {
+			this.frameDataBuffer.writeU64(entityId)
+		}
+
+		const payloadLength = this.frameDataBuffer.offset - payloadStartOffset
+
+		const key = SortableCommandBuffer.encodeKey(SortPhase.MODIFY, layer, 0, 0)
+		const opAndType = OpCodes.BULK_REMOVE_COMPONENTS_SILENT << 16
+		this._recordCommand(key, payloadStartOffset, payloadLength, opAndType, 0)
 	}
 
 	destroyEntity(entityId, layer = 0) {
@@ -335,7 +506,17 @@ export class EntityCommandBuffer {
 		const key = SortableCommandBuffer.encodeKey(SortPhase.DESTROY, layer, entityIndex, 0)
 		const opAndType = OpCodes.DESTROY_ENTITY << 16
 
-		this.sortableBuffer.add(key, 0, 0, opAndType, generation)
+		this._recordCommand(key, 0, 0, opAndType, generation)
+	}
+
+	destroyEntitySilent(entityId, layer = 0) {
+		const entityIndex = Number(entityId & 0xffffffffn)
+		const isPlaceholder = entityId >> 63n === 1n
+		const generation = isPlaceholder ? 0 : Number((entityId >> 32n) & 0x7fffffffn)
+		const key = SortableCommandBuffer.encodeKey(SortPhase.DESTROY, layer, entityIndex, 0)
+		const opAndType = OpCodes.DESTROY_ENTITY_SILENT << 16
+
+		this._recordCommand(key, 0, 0, opAndType, generation)
 	}
 
 	destroyEntitiesInChunk(chunkId, layer = 0) {
@@ -369,7 +550,7 @@ export class EntityCommandBuffer {
 
 		const key = SortableCommandBuffer.encodeKey(SortPhase.CREATE, layer, entityIndex, 0)
 		const opAndType = (OpCodes.INSTANTIATE << 16) | payload.archetypeId
-		this.sortableBuffer.add(key, payloadOffset, payloadLength, opAndType, 0)
+		this._recordCommand(key, payloadOffset, payloadLength, opAndType, 0)
 
 		return firstPlaceholderId
 	}
@@ -387,94 +568,69 @@ export class EntityCommandBuffer {
 
 		const key = SortableCommandBuffer.encodeKey(SortPhase.CREATE, layer, entityIndex, 0)
 		const opAndType = (OpCodes.INSTANTIATE_SILENT << 16) | payload.archetypeId
-		this.sortableBuffer.add(key, payloadOffset, payloadLength, opAndType, 0)
+		this._recordCommand(key, payloadOffset, payloadLength, opAndType, 0)
 
 		return firstPlaceholderId
 	}
 
 	clear() {
+		// Reset per-frame command counter for the next frame.
+		this._commandsThisFrame = 0
+
+		// Pre-size the sortable buffer for the next frame using the historical
+		// max command count, with 50% headroom. Grows only — never shrinks — so
+		// once we reach the steady-state capacity there are zero mid-frame resize
+		// copies during command recording. Memory is traded for consistent
+		// frame performance.
+		const thisFrameCount = this.sortableBuffer.size
+		if (thisFrameCount > this._maxCommandCount) {
+			this._maxCommandCount = thisFrameCount
+		}
+		const targetCapacity = Math.ceil(this._maxCommandCount * 1.5)
+		this.sortableBuffer.prepareForFrame(targetCapacity)
+		this.sortableBuffer.clear()
 		this.frameDataBuffer.reset()
 		this.immediateCommands.reset()
-		this.sortableBuffer.clear()
 		this.placeholderIdCounter = 0n
+		this._hasStructuralCommands = false
+	}
+
+	// --- Metrics ---
+	getCommandCount() {
+		return this._commandsThisFrame
+	}
+
+	getCommandCapacity() {
+		return this.sortableBuffer.capacity
 	}
 
 	_writeSingleEntityPayload(payload) {
-		const payloadStartOffset = this.frameDataBuffer.offset
-
-		// 1. Write Header
-		this.frameDataBuffer.writeU32(1) // count is always 1
-
-		// 2. Add padding
-		const dataAlignment = 8
-		const padding = (dataAlignment - (this.frameDataBuffer.offset % dataAlignment)) % dataAlignment
-		for (let i = 0; i < padding; i++) {
-			this.frameDataBuffer.writeU8(0)
-		}
-
-		// 3. Write data blocks
-		for (const item of payload.layout) {
-			// Add padding to align the start of this property's data block.
-			const propAlignment = item.bytesPerElement
-			const padding = (propAlignment - (this.frameDataBuffer.offset % propAlignment)) % propAlignment
-			for (let i = 0; i < padding; i++) {
-				this.frameDataBuffer.writeU8(0)
-			}
-
-			const sourceBuffer = payload.buffers[item.componentName][item.propKey]
-
-			const sliceView = new Uint8Array(sourceBuffer.buffer, sourceBuffer.byteOffset, 1 * item.bytesPerElement)
-			this.frameDataBuffer.writeBuffer(sliceView)
-		}
-		const payloadLength = this.frameDataBuffer.offset - payloadStartOffset
-
-		//!
-		return { payloadOffset: payloadStartOffset, payloadLength }
+		return this._writePayloadToBuffer(payload, this.frameDataBuffer, 1)
 	}
 
 	_writeInstantiatePayload(payload, count) {
-		const payloadStartOffset = this.frameDataBuffer.offset
-
-		// 1. Write Header directly to frameDataBuffer
-		this.frameDataBuffer.writeU32(count)
-		// 2. Add padding for 8-byte alignment
-		const dataAlignment = 8
-		const padding = (dataAlignment - (this.frameDataBuffer.offset % dataAlignment)) % dataAlignment
-		for (let i = 0; i < padding; i++) {
-			this.frameDataBuffer.writeU8(0)
-		}
-
-		// 3. Write data blocks by copying slices directly from the payload's master buffer
-		for (const item of payload.layout) {
-			// Add padding to align the start of this property's data block.
-			const propAlignment = item.bytesPerElement
-			const padding = (propAlignment - (this.frameDataBuffer.offset % propAlignment)) % propAlignment
-			for (let i = 0; i < padding; i++) {
-				this.frameDataBuffer.writeU8(0)
-			}
-
-			const sourceBuffer = payload.buffers[item.componentName][item.propKey]
-			const sliceView = new Uint8Array(sourceBuffer.buffer, sourceBuffer.byteOffset, count * item.bytesPerElement)
-			this.frameDataBuffer.writeBuffer(sliceView)
-		}
-		const payloadLength = this.frameDataBuffer.offset - payloadStartOffset
-		return { payloadOffset: payloadStartOffset, payloadLength }
+		return this._writePayloadToBuffer(payload, this.frameDataBuffer, count)
 	}
 
-	/**
-	 * Writes a single-entity SoA payload to a given buffer.
-	 * @param {object} payload The compiled payload.
-	 * @param {RawCommandBuffer} buffer The buffer to write to.
-	 * @private
-	 */
 	_writeSingleEntityPayloadToBuffer(payload, buffer) {
-		// 1. Write Header
-		buffer.writeU32(1) // count is always 1
+		return this._writePayloadToBuffer(payload, buffer, 1)
+	}
 
-		// 2. Add padding
+	_writePayloadToBuffer(payload, buffer, count) {
+		const payloadStartOffset = buffer.offset
+
+		// 1. Write Header
+		buffer.writeU32(count)
+
+		// 2. Add padding for 8-byte alignment
 		const dataAlignment = 8
 		const padding = (dataAlignment - (buffer.offset % dataAlignment)) % dataAlignment
-		for (let i = 0; i < padding; i++) {
+		const chunks4 = padding >> 2
+		const rem = padding & 3
+		for (let i = 0; i < chunks4; i++) {
+			buffer.writeU32(0)
+		}
+		for (let i = 0; i < rem; i++) {
 			buffer.writeU8(0)
 		}
 
@@ -483,14 +639,28 @@ export class EntityCommandBuffer {
 			// Add padding to align the start of this property's data block.
 			const propAlignment = item.bytesPerElement
 			const padding = (propAlignment - (buffer.offset % propAlignment)) % propAlignment
-			for (let i = 0; i < padding; i++) {
-				buffer.writeU8(0)
+			if (propAlignment >= 4) {
+				const chunks4 = padding >> 2
+				const rem = padding & 3
+				for (let i = 0; i < chunks4; i++) {
+					buffer.writeU32(0)
+				}
+				for (let i = 0; i < rem; i++) {
+					buffer.writeU8(0)
+				}
+			} else {
+				for (let i = 0; i < padding; i++) {
+					buffer.writeU8(0)
+				}
 			}
 
 			const sourceBuffer = payload.buffers[item.componentName][item.propKey]
-			const sliceView = new Uint8Array(sourceBuffer.buffer, sourceBuffer.byteOffset, 1 * item.bytesPerElement)
+			const sliceView = new Uint8Array(sourceBuffer.buffer, sourceBuffer.byteOffset, count * item.bytesPerElement)
 			buffer.writeBuffer(sliceView)
 		}
+		const payloadLength = buffer.offset - payloadStartOffset
+
+		return { payloadOffset: payloadStartOffset, payloadLength }
 	}
 
 	_generatePlaceholderId() {

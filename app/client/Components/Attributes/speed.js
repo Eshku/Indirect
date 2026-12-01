@@ -8,5 +8,6 @@ export const speed = {
 	value: {
 		type: 'f32',
 		default: 500,
+		shorthand: true,
 	},
 }

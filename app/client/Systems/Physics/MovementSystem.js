@@ -1,38 +1,35 @@
 const { engine } = await import(`@client/Engine.js`)
 const { ecs } = engine.getManagers()
 
+import { getQuery, getComponentData, getMaskId, createScratchBuffer, getIndicesFromMask } from '@core/systemAPI.js'
+
 const { velocity, speed, movementIntent } = ecs.getComponentIDs()
-const { lifecycleState } = ecs.getComponentIDs()
 
-const LIFECYCLE = ecs.getConstantsForProperty(lifecycleState, 'state')
 /**
- * This system is responsible for character movement based on their `MovementIntent`.
- * It translates the desired normalized direction vector from `MovementIntent` into a velocity,
- * which is then used by `ApplyVelocity` to update the entity's position.
+ * Translates each entity's desired normalized direction vector (`MovementIntent`)
+ * into a velocity, which `ApplyVelocity` then integrates into position.
  */
-export class MovementSystem {
-	static dependencies = {
-		update: {
-			reads: [movementIntent, speed],
-			writes: [velocity],
-		},
-	}
 
-	init() {
-		this.query = this.getQuery({
-			with: [velocity, speed, movementIntent, lifecycleState],
-		})
-		this.isActiveMaskId = this.getMaskId('isActive')
-		this.scratchBuffer = this.createScratchBuffer()
-	}
+const query = getQuery({
+	with: [velocity, speed, movementIntent],
+})
 
-	update({ deltaTime }) {
-		const chunkIds = this.query.getChunks()
+let isActiveMaskId = getMaskId('isActive')
+let scratchBuffer = createScratchBuffer()
+
+ecs.registerTask({
+	name: 'Movement',
+	frequency: 'logic',
+	type: 'main_thread',
+	reads: [movementIntent, speed],
+	writes: [velocity],
+	function: ({ deltaTime }) => {
+		const chunkIds = query.getChunks()
 		for (let i = 0; i < chunkIds.length; i++) {
 			const chunkId = chunkIds[i]
-			const velocityArrays = this.getComponentData(chunkId, velocity)
-			const intentArrays = this.getComponentData(chunkId, movementIntent)
-			const speedArrays = this.getComponentData(chunkId, speed)
+			const velocityArrays = getComponentData(chunkId, velocity)
+			const intentArrays = getComponentData(chunkId, movementIntent)
+			const speedArrays = getComponentData(chunkId, speed)
 
 			const velX = velocityArrays.x
 			const velY = velocityArrays.y
@@ -40,15 +37,13 @@ export class MovementSystem {
 			const intentY = intentArrays.desiredY
 			const speedVal = speedArrays.value
 
-			const activeCount = this.getIndicesFromMask(this.isActiveMaskId, chunkId, this.scratchBuffer)
+			const activeCount = getIndicesFromMask(isActiveMaskId, chunkId, scratchBuffer)
 			for (let j = 0; j < activeCount; j++) {
-				const indexInChunk = this.scratchBuffer[j]
+				const indexInChunk = scratchBuffer[j]
 
 				velX[indexInChunk] = intentX[indexInChunk] * speedVal[indexInChunk]
 				velY[indexInChunk] = intentY[indexInChunk] * speedVal[indexInChunk]
 			}
 		}
-	}
-
-	destroy() {}
-}
+	},
+})

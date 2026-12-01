@@ -5,12 +5,9 @@ const MANAGER_INIT_ORDER = [
 	'PhysicsManager',
 	'GameManager',
 	'AssetManager',
-	'SharedDataManager',
 
-	// High-Level Engine Systems ---
 	// These depend on a fully initialized ECS.
 	`WorkerManager`,
-
 
 	'ComponentManager',
 	'PayloadCompiler',
@@ -24,16 +21,15 @@ const MANAGER_INIT_ORDER = [
 
 	'SystemManager',
 
-	// --- User-Facing systems ---
 	'UiManager',
 	'InputManager',
 
-	// --- Utility & Development ---
 	// Auxiliary managers for features like serialization and testing.
 	'TestManager',
 ]
 
 const { toCamelCase } = await import('@core/utils/stringUtils.js')
+const { SpatialHashGrid } = await import('@core/DataStructures/SpatialHashGrid.js')
 
 export class Engine {
 	constructor() {
@@ -102,6 +98,20 @@ export class Engine {
 	}
 
 	/**
+	 * Returns a cached main-thread SpatialHashGrid instance.
+	 * Systems can use this instead of manually fetching SABs from PhysicsManager.
+	 * @returns {SpatialHashGrid}
+	 */
+	getSpatialHashGrid() {
+		if (!this._spatialHashGrid) {
+			const physicsManager = this.getManager('PhysicsManager')
+			const sabs = physicsManager.getSpatialHashGridSABs()
+			this._spatialHashGrid = SpatialHashGrid.getSpatialHashGrid(sabs)
+		}
+		return this._spatialHashGrid
+	}
+
+	/**
 	 * Calls the `init` method on all instantiated managers in `MANAGER_INIT_ORDER`.
 	 * @public
 	 */
@@ -124,19 +134,14 @@ export class Engine {
 	async loadAllManagers() {
 		const loadedManagers = new Map()
 
-
-
-
 		const { payloadCompiler } = await import(`@managers/SystemManager/PayloadCompiler.js`)
 		loadedManagers.set('PayloadCompiler', payloadCompiler)
-
 
 		const { componentManager } = await import('@managers/ComponentManager/ComponentManager.js')
 		loadedManagers.set('ComponentManager', componentManager)
 
 		const { entityManager } = await import('@managers/EntityManager/EntityManager.js')
 		loadedManagers.set('EntityManager', entityManager)
-
 
 		const { queryManager } = await import('@managers/QueryManager/QueryManager.js')
 		loadedManagers.set('QueryManager', queryManager)
@@ -147,7 +152,7 @@ export class Engine {
 		const { systemManager } = await import('@managers/SystemManager/SystemManager.js')
 		loadedManagers.set('SystemManager', systemManager)
 
-				const { ecs } = await import('@managers/EntityManager/ECS.js')
+		const { ecs } = await import('@managers/EntityManager/ECS.js')
 		loadedManagers.set('ecs', ecs)
 
 		const { layerManager } = await import('@managers/LayerManager/LayerManager.js')
@@ -159,14 +164,12 @@ export class Engine {
 		const { assetManager } = await import('@managers/AssetManager/AssetManager.js')
 		loadedManagers.set('AssetManager', assetManager)
 
-		// --- User-Facing systems ---
 		const { uiManager } = await import('@managers/UiManager/UiManager.js')
 		loadedManagers.set('UiManager', uiManager)
 
 		const { inputManager } = await import('@managers/InputManager/InputManager.js')
 		loadedManagers.set('InputManager', inputManager)
 
-		// --- Utility & Development ---
 		const { testManager } = await import('@managers/TestManager/TestManager.js')
 		loadedManagers.set('TestManager', testManager)
 
@@ -175,9 +178,6 @@ export class Engine {
 
 		const { physicsManager } = await import('@managers/PhysicsManager/PhysicsManager.js')
 		loadedManagers.set('PhysicsManager', physicsManager)
-
-		const { sharedDataManager } = await import('@managers/SharedDataManager/SharedDataManager.js')
-		loadedManagers.set('SharedDataManager', sharedDataManager)
 
 		const { entityMaskManager } = await import('@managers/EntityMaskManager/EntityMaskManager.js')
 		loadedManagers.set('EntityMaskManager', entityMaskManager)

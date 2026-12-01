@@ -1,3 +1,24 @@
+import {
+	flush,
+	compile,
+	instantiate,
+	getQuery,
+	getEntities,
+	getChunkSize,
+	createScratchBuffer,
+	getEntityLocation,
+	enableComponentById,
+	disableComponentById,
+	getEnabled,
+	enableComponent,
+	disableComponent,
+	isComponentEnabled,
+	getIndicesFromMask,
+	setBit,
+	addComponent,
+	destroyEntity,
+} from '@core/systemAPI.js'
+
 const { engine } = await import(`@client/Engine.js`)
 const { ecs, testManager } = engine.getManagers()
 const { describe, it, expect } = await import(`@managers/TestManager/TestAPI.js`)
@@ -5,422 +26,455 @@ const { describe, it, expect } = await import(`@managers/TestManager/TestAPI.js`
 const { entityMaskManager } = engine.getManagers()
 
 // Use existing components for testing to avoid schema changes.
-const { componentA, componentB, hitFlash } = ecs.getComponentIDs()
+const { componentA, componentB, hitFlash, maskTestComponent } = ecs.getComponentIDs()
 
 /**
- * A system dedicated to testing the new GeneralizedBitmaskFilters functionality.
+ * A test system dedicated to testing the new GeneralizedBitmaskFilters functionality.
  * It verifies the creation, writing, and querying of both State and Event masks.
  */
-export class EntityMaskManagerTestSystem {
-	init() {
-		this.entityMaskManager = entityMaskManager
+function runEntityMaskManagerTests() {
+	// Helpers to make tests cleaner
+	const cleanup = () => {
+		ecs.destroyAll()
+		flush()
+	}
 
-		// Helpers to make tests cleaner
-		const flush = () => this.flush()
-		const cleanup = () => {
-			ecs.destroyAll()
-			flush() // Flushes the destruction commands.
-		}
+	describe('EntityMaskManager', () => {
+		// --- STATE MASK TESTS ---
+		describe('State Masks', () => {
+			it('should set, clear, and query bits for a state mask', () => {
+				cleanup()
 
-		describe('EntityMaskManager', () => {
-			// --- STATE MASK TESTS ---
-			describe('State Masks', () => {
-				it('should set, clear, and query bits for a state mask', () => {
-					cleanup()
+				// 1. Setup: Register a mask that allocates for archetypes with componentA
+				const allocationRule = { with: [componentA] }
+				const selectedMaskId = entityMaskManager.createMask('bitmask_test:selected', allocationRule)
 
-					// 1. Setup: Register a mask that allocates for archetypes with componentA
-					const allocationRule = { with: [componentA] }
-					const selectedMaskId = this.entityMaskManager.createMask('bitmask_test:selected', allocationRule)
+				// 2. Create entities that will match the allocation query
+				const payload = compile({ componentA: {} })
+				const entities = [instantiate(payload, 1), instantiate(payload, 1), instantiate(payload, 1)]
+				flush()
 
-					// 2. Create entities that will match the allocation query
-					const payload = this.compile({ componentA: {} })
-					const entities = [this.instantiate(payload, 1), this.instantiate(payload, 1), this.instantiate(payload, 1)]
-					flush()
+				// 3. Get real entity IDs and chunk info
+				const query = getQuery({ with: [componentA] })
+				const chunkIds = query.getChunks()
+				expect(chunkIds.length).toBe(1)
+				const chunkId = chunkIds[0]
+				const realEntities = getEntities(chunkId).slice(0, getChunkSize(chunkId))
+				expect(realEntities.length).toBe(3)
+				const scratchBuffer = createScratchBuffer()
 
-					// 3. Get real entity IDs and chunk info
-					const query = this.getQuery({ with: [componentA] })
-					const chunkIds = query.getChunks()
-					expect(chunkIds.length).toBe(1)
-					const chunkId = chunkIds[0]
-					const realEntities = this.getEntities(chunkId).slice(0, this.getChunkSize(chunkId))
-					expect(realEntities.length).toBe(3)
-					const scratchBuffer = this.createScratchBuffer()
+				// 4. Action: Set bits for specific entities
+				entityMaskManager.setBitById(selectedMaskId, realEntities[0])
+				entityMaskManager.setBitById(selectedMaskId, realEntities[2])
 
-					// 4. Action: Set bits for specific entities
-					this.entityMaskManager.setBitById(selectedMaskId, realEntities[0])
-					this.entityMaskManager.setBitById(selectedMaskId, realEntities[2])
+				// 5. Verification: Check which entities are selected
+				let selectedCount = entityMaskManager.getIndicesFromMask(selectedMaskId, chunkId, scratchBuffer)
+				expect(selectedCount).toBe(2)
+				const selectedIndices = Array.from(scratchBuffer.slice(0, selectedCount))
+				// The indices in the chunk should be 0 and 2
+				expect(selectedIndices.includes(0)).toBe(true)
+				expect(selectedIndices.includes(1)).toBe(false)
+				expect(selectedIndices.includes(2)).toBe(true)
 
-					// 5. Verification: Check which entities are selected
-					let selectedCount = this.entityMaskManager.getIndicesFromMask(selectedMaskId, chunkId, scratchBuffer)
-					expect(selectedCount).toBe(2)
-					const selectedIndices = Array.from(scratchBuffer.slice(0, selectedCount))
-					// The indices in the chunk should be 0 and 2
-					expect(selectedIndices.includes(0)).toBe(true)
-					expect(selectedIndices.includes(1)).toBe(false)
-					expect(selectedIndices.includes(2)).toBe(true)
+				// 6. Action: Clear a bit
+				entityMaskManager.clearBitById(selectedMaskId, realEntities[0])
 
-					// 6. Action: Clear a bit
-					this.entityMaskManager.clearBitById(selectedMaskId, realEntities[0])
-
-					// 7. Verification: Check again
-					selectedCount = this.entityMaskManager.getIndicesFromMask(selectedMaskId, chunkId, scratchBuffer)
-					expect(selectedCount).toBe(1)
-					expect(scratchBuffer[0]).toBe(2) // Only entity at index 2 should be left
-				})
-
-				it('should correctly handle swap-and-pop during entity moves', () => {
-					cleanup()
-
-					// 1. Setup
-					const allocationRule = { with: [componentA] }
-					const selectedMaskId = this.entityMaskManager.createMask('bitmask_test:swap_pop', allocationRule)
-					const creationPayload = this.compile({ componentA: {} })
-
-					// Create two entities in the same chunk
-					this.instantiate(creationPayload, 1)
-					this.instantiate(creationPayload, 1)
-					flush()
-
-					const query = this.getQuery({ with: [componentA] })
-					const chunkId = query.getChunks()[0]
-					const entities = this.getEntities(chunkId).slice(0, 2)
-					const entityToMove = entities[0] // at index 0
-					const entityToSwap = entities[1] // at index 1
-
-					// 2. Set state: select the entity to move, but not the one to be swapped.
-					this.entityMaskManager.setBitById(selectedMaskId, entityToMove)
-
-					// Verify initial state
-					const scratchBuffer = this.createScratchBuffer()
-					let selectedCount = this.entityMaskManager.getIndicesFromMask(selectedMaskId, chunkId, scratchBuffer)
-					expect(selectedCount).toBe(1)
-					expect(scratchBuffer[0]).toBe(0) // Index of entityToMove
-
-					// 3. Force an archetype move on the first entity
-					const addPayload = this.compile({ componentB: {} })
-					this.addComponent(entityToMove, addPayload)
-					flush()
-
-					// 4. Verification
-					// The old chunk now contains only the swapped entity, which has been moved to index 0.
-					// Its bit should be CLEAR, as it was never set. The bug would cause it to inherit
-					// the SET bit from the moved entity's old slot.
-					selectedCount = this.entityMaskManager.getIndicesFromMask(selectedMaskId, chunkId, scratchBuffer)
-					expect(selectedCount).toBe(0, 'State bit for swapped entity should be clear')
-				})
-
-				it('should preserve state for a swapped entity and clear the old slot', () => {
-					cleanup()
-
-					// 1. Setup
-					const allocationRule = { with: [componentA] }
-					const selectedMaskId = this.entityMaskManager.createMask('bitmask_test:swap_preserve', allocationRule)
-					const creationPayload = this.compile({ componentA: {} })
-
-					// Create two entities in the same chunk
-					this.instantiate(creationPayload, 1)
-					this.instantiate(creationPayload, 1)
-					flush()
-
-					const query = this.getQuery({ with: [componentA] })
-					const chunkId = query.getChunks()[0]
-					const entities = this.getEntities(chunkId).slice(0, 2)
-					const entityToDestroy = entities[0] // at index 0
-					const entityToSwap = entities[1] // at index 1
-
-					// 2. Set state: select the entity that will be swapped.
-					this.entityMaskManager.setBitById(selectedMaskId, entityToSwap)
-
-					// Verify initial state
-					const scratchBuffer = this.createScratchBuffer()
-					let selectedCount = this.entityMaskManager.getIndicesFromMask(selectedMaskId, chunkId, scratchBuffer)
-
-					expect(selectedCount).toBe(1, 'Initial state should have one selected entity')
-					expect(scratchBuffer[0]).toBe(1, 'Initially selected entity should be at index 1')
-
-					// 3. Destroy the first entity, causing the second to be swapped into its place.
-					this.destroyEntity(entityToDestroy)
-					flush()
-
-					// 4. Verification after swap
-					// The swapped entity is now at index 0. Its bit should be set.
-					selectedCount = this.entityMaskManager.getIndicesFromMask(selectedMaskId, chunkId, scratchBuffer)
-					expect(selectedCount).toBe(1, 'State bit for swapped entity should be preserved at new index')
-					expect(scratchBuffer[0]).toBe(0, 'Swapped entity should now be at index 0')
-
-					// 5. Create a new entity. It will occupy the old slot of the swapped entity (index 1).
-					this.instantiate(creationPayload, 1)
-					flush()
-
-					// 6. Verification after new entity creation
-					// The new entity should NOT have the bit set. The bug would cause it to inherit the stale bit.
-					selectedCount = this.entityMaskManager.getIndicesFromMask(selectedMaskId, chunkId, scratchBuffer)
-
-					expect(selectedCount).toBe(1, 'New entity should not inherit stale state bit from old slot')
-					expect(this.getChunkSize(chunkId)).toBe(2)
-				})
-
-				it('should preserve state when an entity moves to a new chunk', () => {
-					cleanup()
-
-					// 1. Setup
-					const allocationRule = { with: [componentA] }
-					const selectedMaskId = this.entityMaskManager.createMask('bitmask_test:move_selected', allocationRule)
-					const creationPayload = this.compile({ componentA: {} })
-					const entityPlaceholder = this.instantiate(creationPayload, 1)
-					flush()
-
-					const query = this.getQuery({ with: [componentA] })
-					const entityId = query.getSingleEntity()
-					const oldLocation = this.getEntityLocation(entityId)
-					expect(oldLocation).toBeDefined()
-
-					// 2. Set state on the entity in its original chunk
-					this.entityMaskManager.setBitById(selectedMaskId, entityId)
-					const scratchBuffer = this.createScratchBuffer()
-					const initialCount = this.entityMaskManager.getIndicesFromMask(
-						selectedMaskId,
-						oldLocation.chunkId,
-						scratchBuffer,
-					)
-					expect(initialCount).toBe(1)
-
-					// 3. Force an archetype move by adding a component
-					const addPayload = this.compile({ componentB: {} })
-					this.addComponent(entityId, addPayload)
-					flush()
-
-					// 4. Verification
-					const newLocation = this.getEntityLocation(entityId)
-					expect(newLocation).toBeDefined()
-					expect(newLocation.chunkId).not.toBe(oldLocation.chunkId, 'Entity should have moved to a new chunk')
-
-					// The bit should have been copied to the new chunk's mask
-					const newCount = this.entityMaskManager.getIndicesFromMask(selectedMaskId, newLocation.chunkId, scratchBuffer)
-					expect(newCount).toBe(1, 'State bit should be preserved after moving chunks')
-					expect(scratchBuffer[0]).toBe(newLocation.indexInChunk)
-
-					// The old chunk's mask should now be empty
-					const oldCount = this.entityMaskManager.getIndicesFromMask(selectedMaskId, oldLocation.chunkId, scratchBuffer)
-					expect(oldCount).toBe(0, 'State bit should be cleared from the old chunk after a move')
-				})
-
-				it('should prevent stale state when a slot is recycled after a move', () => {
-					cleanup()
-
-					// This is a critical test for data integrity. It verifies that when an entity (A)
-					// is moved, its old memory slot is correctly cleared. If it were not, a new
-					// entity (B) that reuses that slot could incorrectly inherit A's state.
-
-					// --- ARRANGE ---
-					// 1. Create a state mask and a payload for our test entities.
-					const allocationRule = { with: [componentA] }
-					const selectedMaskId = this.entityMaskManager.createMask('bitmask_test:stale_state', allocationRule)
-					const creationPayload = this.compile({ componentA: {} })
-
-					// 2. Create Entity A and set its state.
-					this.instantiate(creationPayload, 1)
-					flush()
-
-					const query = this.getQuery({ with: [componentA] })
-					const entityA = query.getSingleEntity()
-					const oldLocation = this.getEntityLocation(entityA)
-					const scratchBuffer = this.createScratchBuffer()
-
-					this.setBit(selectedMaskId, oldLocation.chunkId, oldLocation.indexInChunk)
-					let selectedCount = this.entityMaskManager.getIndicesFromMask(
-						selectedMaskId,
-						oldLocation.chunkId,
-						scratchBuffer,
-					)
-					expect(selectedCount).toBe(1, 'Entity A should initially be selected')
-
-					// --- ACT ---
-					// 3. Move Entity A to a new archetype. This vacates its slot. The `handleEntityMoved`
-					// hook is responsible for clearing the bit at this now-stale location.
-					const addPayload = this.compile({ componentB: {} })
-					this.addComponent(entityA, addPayload)
-					flush()
-
-					// 4. Create Entity B. It should recycle the chunk and slot just vacated by A.
-					this.instantiate(creationPayload, 1)
-					flush()
-
-					// --- ASSERT ---
-					// 5. Verify that Entity B did NOT inherit the stale state.
-					const queryB = this.getQuery({ with: [componentA], without: [componentB] }) // Query for entity B
-					const entityB = queryB.getSingleEntity()
-					expect(entityB).toBeDefined()
-
-					const locationB = this.getEntityLocation(entityB)
-					// The bug would be that selectedCount is 1 here.
-					selectedCount = this.entityMaskManager.getIndicesFromMask(selectedMaskId, locationB.chunkId, scratchBuffer)
-					expect(selectedCount).toBe(
-						0,
-						'New entity B should not inherit the stale "selected" state from the recycled slot',
-					)
-				})
-
-				it('should not inherit stale state when a slot is reused after a move from a non-empty chunk', () => {
-					cleanup()
-
-					// 1. Setup
-					const allocationRule = { with: [componentA] }
-					const selectedMaskId = this.entityMaskManager.createMask('bitmask_test:stale_state_swap', allocationRule)
-					const creationPayload = this.compile({ componentA: {} })
-
-					// 2. Create two entities in the same chunk.
-					this.instantiate(creationPayload, 1) // Entity A at index 0
-					this.instantiate(creationPayload, 1) // Entity B at index 1
-					flush()
-
-					const query = this.getQuery({ with: [componentA] })
-					const chunkId = query.getChunks()[0]
-					const entities = this.getEntities(chunkId).slice(0, 2)
-					const entityToMove = entities[1] // The entity at the END of the list.
-
-					// 3. Set the state on the entity we are about to move.
-					this.entityMaskManager.setBitById(selectedMaskId, entityToMove)
-					const scratchBuffer = this.createScratchBuffer()
-					let selectedCount = this.entityMaskManager.getIndicesFromMask(selectedMaskId, chunkId, scratchBuffer)
-					expect(selectedCount).toBe(1, 'Entity to move should be selected')
-					expect(scratchBuffer[0]).toBe(1, 'Selected entity should be at index 1')
-
-					// 4. Move the second entity. This vacates slot 1 without a swap.
-					// The chunk is NOT destroyed. Its mask buffer persists.
-					const addPayload = this.compile({ componentB: {} })
-					this.addComponent(entityToMove, addPayload)
-					flush()
-
-					// 5. Create a new entity (C). It will reuse the slot at index 1.
-					this.instantiate(creationPayload, 1)
-					flush()
-
-					// 6. Verification
-					// If the bit at index 1 was not cleared by handleEntitiesMoved, the new entity
-					// at that slot would inherit the stale "selected" state.
-					selectedCount = this.entityMaskManager.getIndicesFromMask(selectedMaskId, chunkId, scratchBuffer)
-					expect(this.getChunkSize(chunkId)).toBe(2, 'Chunk should now contain two entities')
-					expect(selectedCount).toBe(0, 'No entities should be selected after the move and recreation')
-				})
+				// 7. Verification: Check again
+				selectedCount = entityMaskManager.getIndicesFromMask(selectedMaskId, chunkId, scratchBuffer)
+				expect(selectedCount).toBe(1)
+				expect(scratchBuffer[0]).toBe(2) // Only entity at index 2 should be left
 			})
 
-			// --- COMMON PATTERN TESTS ---
-			describe('Common Patterns', () => {
-				it('should handle enable/disable state for a component', () => {
-					cleanup()
-					// After cleanup(), we must re-register all declarative masks.
-					this.entityMaskManager.registerDeclarativeMasks()
+			it('should correctly handle swap-and-pop during entity moves', () => {
+				cleanup()
 
-					// 2. Create an entity. By default, its bit is not set, so it's "disabled".
-					const payload = this.compile({ hitFlash: {} })
-					this.instantiate(payload, 1) // This returns a placeholder, don't store it.
-					this.flush()
+				// 1. Setup
+				const allocationRule = { with: [componentA] }
+				const selectedMaskId = entityMaskManager.createMask('bitmask_test:swap_pop', allocationRule)
+				const creationPayload = compile({ componentA: {} })
 
-					const query = this.getQuery({ with: [hitFlash] })
-					const entityId = query.getSingleEntity() // Get the REAL entity ID after the flush.
-					expect(entityId).toBeDefined('Test entity should be found after creation.')
+				// Create two entities in the same chunk
+				instantiate(creationPayload, 1)
+				instantiate(creationPayload, 1)
+				flush()
 
-					const chunkId = query.getChunks()[0]
-					const location = this.getEntityLocation(entityId)
-					const scratchBuffer = this.createScratchBuffer()
+				const query = getQuery({ with: [componentA] })
+				const chunkId = query.getChunks()[0]
+				const entities = getEntities(chunkId).slice(0, 2)
+				const entityToMove = entities[0] // at index 0
+				const entityToSwap = entities[1] // at index 1
 
-					// 3. Verification: Initially disabled.
-					let enabledCount = this.getEnabled(chunkId, hitFlash, scratchBuffer)
-					expect(enabledCount).toBe(0, 'Entity should be disabled by default')
+				// 2. Set state: select the entity to move, but not the one to be swapped.
+				entityMaskManager.setBitById(selectedMaskId, entityToMove)
 
-					// 4. Action: Enable the component on the entity.
-					this.enableComponentById(entityId, hitFlash)
+				// Verify initial state
+				const scratchBuffer = createScratchBuffer()
+				let selectedCount = entityMaskManager.getIndicesFromMask(selectedMaskId, chunkId, scratchBuffer)
+				expect(selectedCount).toBe(1)
+				expect(scratchBuffer[0]).toBe(0) // Index of entityToMove
 
-					// 5. Verification: Now enabled.
-					enabledCount = this.getEnabled(chunkId, hitFlash, scratchBuffer)
-					expect(enabledCount).toBe(1, 'Entity should be enabled after calling enable()')
-					expect(scratchBuffer[0]).toBe(location.indexInChunk)
+				// 3. Force an archetype move on the first entity
+				const addPayload = compile({ componentB: {} })
+				addComponent(entityToMove, addPayload)
+				flush()
 
-					// 6. Action: Disable the component on the entity.
-					this.disableComponentById(entityId, hitFlash)
-
-					// 7. Verification: Disabled again.
-					enabledCount = this.getEnabled(chunkId, hitFlash, scratchBuffer)
-					expect(enabledCount).toBe(0, 'Entity should be disabled after calling disable()')
-				})
+				// 4. Verification
+				// The old chunk now contains only the swapped entity, which has been moved to index 0.
+				// Its bit should be CLEAR, as it was never set. The bug would cause it to inherit
+				// the SET bit from the moved entity's old slot.
+				selectedCount = entityMaskManager.getIndicesFromMask(selectedMaskId, chunkId, scratchBuffer)
+				expect(selectedCount).toBe(0, 'State bit for swapped entity should be clear')
 			})
 
-			// --- ERROR HANDLING TESTS ---
-			describe('Error Handling', () => {
-				it('should throw a TypeError when enabling a non-enableable component', () => {
-					cleanup()
-					// componentB is not 'isEnableable'
-					const payload = this.compile({ componentB: {} })
-					const entityId = this.instantiate(payload, 1)
-					flush()
+			it('should preserve state for a swapped entity and clear the old slot', () => {
+				cleanup()
 
-					// Test ById API
-					expect(() => {
-						this.enableComponentById(entityId, componentB)
-					}).toThrow(TypeError)
+				// 1. Setup
+				const allocationRule = { with: [componentA] }
+				const selectedMaskId = entityMaskManager.createMask('bitmask_test:swap_preserve', allocationRule)
+				const creationPayload = compile({ componentA: {} })
 
-					// Test non-ID API
-					const location = this.getEntityLocation(entityId)
-					expect(() => {
-						this.enableComponent(location.chunkId, location.indexInChunk, componentB)
-					}).toThrow(TypeError)
-				})
+				// Create two entities in the same chunk
+				instantiate(creationPayload, 1)
+				instantiate(creationPayload, 1)
+				flush()
 
-				it('should throw a TypeError when disabling a non-enableable component', () => {
-					cleanup()
-					const payload = this.compile({ componentB: {} })
-					const entityId = this.instantiate(payload, 1)
-					flush()
+				const query = getQuery({ with: [componentA] })
+				const chunkId = query.getChunks()[0]
+				const entities = getEntities(chunkId).slice(0, 2)
+				const entityToDestroy = entities[0] // at index 0
+				const entityToSwap = entities[1] // at index 1
 
-					// Test ById API
-					expect(() => {
-						this.disableComponentById(entityId, componentB)
-					}).toThrow(TypeError)
+				// 2. Set state: select the entity that will be swapped.
+				entityMaskManager.setBitById(selectedMaskId, entityToSwap)
 
-					// Test non-ID API
-					const location = this.getEntityLocation(entityId)
-					expect(() => {
-						this.disableComponent(location.chunkId, location.indexInChunk, componentB)
-					}).toThrow(TypeError)
-				})
+				// Verify initial state
+				const scratchBuffer = createScratchBuffer()
+				let selectedCount = entityMaskManager.getIndicesFromMask(selectedMaskId, chunkId, scratchBuffer)
 
-				it('should throw a TypeError when getting enabled indices for a non-enableable component', () => {
-					cleanup()
-					// componentB is not 'isEnableable'
-					const payload = this.compile({ componentB: {} })
-					this.instantiate(payload, 1)
-					flush()
+				expect(selectedCount).toBe(1, 'Initial state should have one selected entity')
+				expect(scratchBuffer[0]).toBe(1, 'Initially selected entity should be at index 1')
 
-					const chunkId = this.getQuery({ with: [componentB] }).getChunks()[0]
-					const scratchBuffer = this.createScratchBuffer()
+				// 3. Destroy the first entity, causing the second to be swapped into its place.
+				destroyEntity(entityToDestroy)
+				flush()
 
-					expect(() => {
-						this.getEnabled(chunkId, componentB, scratchBuffer)
-					}).toThrow(TypeError)
-				})
+				// 4. Verification after swap
+				// The swapped entity is now at index 0. Its bit should be set.
+				selectedCount = entityMaskManager.getIndicesFromMask(selectedMaskId, chunkId, scratchBuffer)
+				expect(selectedCount).toBe(1, 'State bit for swapped entity should be preserved at new index')
+				expect(scratchBuffer[0]).toBe(0, 'Swapped entity should now be at index 0')
 
-				it('should throw a TypeError when checking if a non-enableable component is enabled', () => {
-					cleanup()
-					// componentB is not 'isEnableable'
-					const payload = this.compile({ componentB: {} })
-					const entityId = this.instantiate(payload, 1)
-					flush()
+				// 5. Create a new entity. It will occupy the old slot of the swapped entity (index 1).
+				instantiate(creationPayload, 1)
+				flush()
 
-					const location = this.getEntityLocation(entityId)
+				// 6. Verification after new entity creation
+				// The new entity should NOT have the bit set. The bug would cause it to inherit the stale bit.
+				selectedCount = entityMaskManager.getIndicesFromMask(selectedMaskId, chunkId, scratchBuffer)
 
-					expect(() => {
-						this.isComponentEnabled(location.chunkId, location.indexInChunk, componentB)
-					}).toThrow(TypeError)
-				})
+				expect(selectedCount).toBe(1, 'New entity should not inherit stale state bit from old slot')
+				expect(getChunkSize(chunkId)).toBe(2)
+			})
+
+			it('should preserve state when an entity moves to a new chunk', () => {
+				cleanup()
+
+				// 1. Setup
+				const allocationRule = { with: [componentA] }
+				const selectedMaskId = entityMaskManager.createMask('bitmask_test:move_selected', allocationRule)
+				const creationPayload = compile({ componentA: {} })
+				const entityPlaceholder = instantiate(creationPayload, 1)
+				flush()
+
+				const query = getQuery({ with: [componentA] })
+				const entityId = query.getSingleEntity()
+				const oldLocation = getEntityLocation(entityId)
+				expect(oldLocation).toBeDefined()
+
+				// 2. Set state on the entity in its original chunk
+				entityMaskManager.setBitById(selectedMaskId, entityId)
+				const scratchBuffer = createScratchBuffer()
+				const initialCount = entityMaskManager.getIndicesFromMask(selectedMaskId, oldLocation.chunkId, scratchBuffer)
+				expect(initialCount).toBe(1)
+
+				// 3. Force an archetype move by adding a component
+				const addPayload = compile({ componentB: {} })
+				addComponent(entityId, addPayload)
+				flush()
+
+				// 4. Verification
+				const newLocation = getEntityLocation(entityId)
+				expect(newLocation).toBeDefined()
+				expect(newLocation.chunkId).not.toBe(oldLocation.chunkId, 'Entity should have moved to a new chunk')
+
+				// The bit should have been copied to the new chunk's mask
+				const newCount = entityMaskManager.getIndicesFromMask(selectedMaskId, newLocation.chunkId, scratchBuffer)
+				expect(newCount).toBe(1, 'State bit should be preserved after moving chunks')
+				expect(scratchBuffer[0]).toBe(newLocation.indexInChunk)
+
+				// The old chunk's mask should now be empty
+				const oldCount = entityMaskManager.getIndicesFromMask(selectedMaskId, oldLocation.chunkId, scratchBuffer)
+				expect(oldCount).toBe(0, 'State bit should be cleared from the old chunk after a move')
+			})
+
+			it('should clear state mask bits when defining component is removed', () => {
+				cleanup()
+
+				// 1. Setup: entity with maskTestComponent, set the isMaskTestEnabled mask bit.
+				const { maskTestComponent } = ecs.getComponentIDs()
+
+				// Ensure the mask exists (it might not have been created during init if
+				// MaskDefinitions.js loaded before maskTestComponent was registered).
+				let maskId = entityMaskManager.getMaskIdByName('isMaskTestEnabled')
+				if (maskId === undefined) {
+					maskId = entityMaskManager.createMask('isMaskTestEnabled', { with: [maskTestComponent] })
+					entityMaskManager.componentToEnableMaskId.set(maskTestComponent, maskId)
+				}
+
+				const entityId = ecs.createEntity({ maskTestComponent: {} })
+				flush()
+
+				const oldLocation = getEntityLocation(entityId)
+				entityMaskManager.setBit(maskId, oldLocation.chunkId, oldLocation.indexInChunk)
+				flush()
+
+				expect(entityMaskManager.isBitSet(maskId, oldLocation.chunkId, oldLocation.indexInChunk)).toBe(true)
+
+				// 2. Action: remove maskTestComponent -> archetype move. handleEntityMoved copies ALL mask bits,
+				// including isMaskTestEnabled, to the new location. Our cleanup must clear it since maskTestComponent
+				// is no longer present on the entity.
+				ecs.removeComponent(entityId, 'maskTestComponent')
+				flush()
+
+				// Verify component is actually gone.
+				expect(ecs.hasComponent(entityId, 'maskTestComponent')).toBe(false)
+
+				const newLocation = getEntityLocation(entityId)
+
+				// The mask bit for the removed component type must NOT linger at the new location.
+				// Two valid outcomes:
+				//   a) Mask is allocated at new chunk -> bit must be false (not stale)
+				//   b) Mask is not allocated (new archetype lacks maskTestComponent) -> TypeError is correct
+				const maskSet = entityMaskManager.maskSets[maskId]
+				if (maskSet && maskSet.masksByChunk[newLocation.chunkId]) {
+					expect(entityMaskManager.isBitSet(maskId, newLocation.chunkId, newLocation.indexInChunk)).toBe(false)
+				} else {
+					expect(() => entityMaskManager.isBitSet(maskId, newLocation.chunkId, newLocation.indexInChunk)).toThrow(
+						TypeError,
+					)
+				}
+			})
+
+			it('should prevent stale state when a slot is recycled after a move', () => {
+				cleanup()
+
+				// --- ARRANGE ---
+				// 1. Create a state mask and a payload for our test entities.
+				const allocationRule = { with: [componentA] }
+				const selectedMaskId = entityMaskManager.createMask('bitmask_test:stale_state', allocationRule)
+				const creationPayload = compile({ componentA: {} })
+
+				// 2. Create Entity A and set its state.
+				instantiate(creationPayload, 1)
+				flush()
+
+				const query = getQuery({ with: [componentA] })
+				const entityA = query.getSingleEntity()
+				const oldLocation = getEntityLocation(entityA)
+				const scratchBuffer = createScratchBuffer()
+
+				setBit(selectedMaskId, oldLocation.chunkId, oldLocation.indexInChunk)
+				let selectedCount = entityMaskManager.getIndicesFromMask(selectedMaskId, oldLocation.chunkId, scratchBuffer)
+				expect(selectedCount).toBe(1, 'Entity A should initially be selected')
+
+				// --- ACT ---
+				// 3. Move Entity A to a new archetype. This vacates its slot. The `handleEntityMoved`
+				// hook is responsible for clearing the bit at this now-stale location.
+				const addPayload = compile({ componentB: {} })
+				addComponent(entityA, addPayload)
+				flush()
+
+				// 4. Create Entity B. It should recycle the chunk and slot just vacated by A.
+				instantiate(creationPayload, 1)
+				flush()
+
+				// --- ASSERT ---
+				// 5. Verify that Entity B did NOT inherit the stale state.
+				const queryB = getQuery({ with: [componentA], without: [componentB] }) // Query for entity B
+				const entityB = queryB.getSingleEntity()
+				expect(entityB).toBeDefined()
+
+				const locationB = getEntityLocation(entityB)
+				// The bug would be that selectedCount is 1 here.
+				selectedCount = entityMaskManager.getIndicesFromMask(selectedMaskId, locationB.chunkId, scratchBuffer)
+				expect(selectedCount).toBe(
+					0,
+					'New entity B should not inherit the stale "selected" state from the recycled slot',
+				)
+			})
+
+			it('should not inherit stale state when a slot is reused after a move from a non-empty chunk', () => {
+				cleanup()
+
+				// 1. Setup
+				const allocationRule = { with: [componentA] }
+				const selectedMaskId = entityMaskManager.createMask('bitmask_test:stale_state_swap', allocationRule)
+				const creationPayload = compile({ componentA: {} })
+
+				// 2. Create two entities in the same chunk.
+				instantiate(creationPayload, 1) // Entity A at index 0
+				instantiate(creationPayload, 1) // Entity B at index 1
+				flush()
+
+				const query = getQuery({ with: [componentA] })
+				const chunkId = query.getChunks()[0]
+				const entities = getEntities(chunkId).slice(0, 2)
+				const entityToMove = entities[1] // The entity at the END of the list.
+
+				// 3. Set the state on the entity we are about to move.
+				entityMaskManager.setBitById(selectedMaskId, entityToMove)
+				const scratchBuffer = createScratchBuffer()
+				let selectedCount = entityMaskManager.getIndicesFromMask(selectedMaskId, chunkId, scratchBuffer)
+				expect(selectedCount).toBe(1, 'Entity to move should be selected')
+				expect(scratchBuffer[0]).toBe(1, 'Selected entity should be at index 1')
+
+				// 4. Move the second entity. This vacates slot 1 without a swap.
+				// The chunk is NOT destroyed. Its mask buffer persists.
+				const addPayload = compile({ componentB: {} })
+				addComponent(entityToMove, addPayload)
+				flush()
+
+				// 5. Create a new entity (C). It will reuse the slot at index 1.
+				instantiate(creationPayload, 1)
+				flush()
+
+				// 6. Verification
+				// If the bit at index 1 was not cleared by handleEntitiesMoved, the new entity
+				// at that slot would inherit the stale "selected" state.
+				selectedCount = entityMaskManager.getIndicesFromMask(selectedMaskId, chunkId, scratchBuffer)
+				expect(getChunkSize(chunkId)).toBe(2, 'Chunk should now contain two entities')
+				expect(selectedCount).toBe(0, 'No entities should be selected after the move and recreation')
 			})
 		})
 
-		testManager.runAllTests()
-	}
+		// --- COMMON PATTERN TESTS ---
+		describe('Common Patterns', () => {
+			it('should handle enable/disable state for a component', () => {
+				cleanup()
+				// After cleanup(), we must re-register all declarative masks.
+				entityMaskManager.registerDeclarativeMasks()
 
-	destroy() {
-		// On HMR, clear the previously registered tests from the TestManager
-		testManager.clear()
-	}
+				// 2. Create an entity. By default, its bit is not set, so it's "disabled".
+				const payload = compile({ maskTestComponent: {} })
+				instantiate(payload, 1) // This returns a placeholder, don't store it.
+				flush()
+
+				const query = getQuery({ with: [maskTestComponent] })
+				const entityId = query.getSingleEntity() // Get the REAL entity ID after the flush.
+				expect(entityId).toBeDefined('Test entity should be found after creation.')
+
+				const chunkId = query.getChunks()[0]
+				const location = getEntityLocation(entityId)
+				const scratchBuffer = createScratchBuffer()
+
+				// 3. Verification: Initially disabled.
+				let enabledCount = getEnabled(chunkId, maskTestComponent, scratchBuffer)
+				expect(enabledCount).toBe(0, 'Entity should be disabled by default')
+
+				// 4. Action: Enable the component on the entity.
+				enableComponentById(entityId, maskTestComponent)
+
+				// 5. Verification: Now enabled.
+				enabledCount = getEnabled(chunkId, maskTestComponent, scratchBuffer)
+				expect(enabledCount).toBe(1, 'Entity should be enabled after calling enable()')
+				expect(scratchBuffer[0]).toBe(location.indexInChunk)
+
+				// 6. Action: Disable the component on the entity.
+				disableComponentById(entityId, maskTestComponent)
+
+				// 7. Verification: Disabled again.
+				enabledCount = getEnabled(chunkId, maskTestComponent, scratchBuffer)
+				expect(enabledCount).toBe(0, 'Entity should be disabled after calling disable()')
+			})
+		})
+
+		// --- ERROR HANDLING TESTS ---
+		describe('Error Handling', () => {
+			it('should throw a TypeError when enabling a non-enableable component', () => {
+				cleanup()
+				// componentB is not 'isEnableable'
+				const payload = compile({ componentB: {} })
+				const entityId = instantiate(payload, 1)
+				flush()
+
+				// Test ById API
+				expect(() => {
+					enableComponentById(entityId, componentB)
+				}).toThrow(TypeError)
+
+				// Test non-ID API
+				const location = getEntityLocation(entityId)
+				expect(() => {
+					enableComponent(location.chunkId, location.indexInChunk, componentB)
+				}).toThrow(TypeError)
+			})
+
+			it('should throw a TypeError when disabling a non-enableable component', () => {
+				cleanup()
+				const payload = compile({ componentB: {} })
+				const entityId = instantiate(payload, 1)
+				flush()
+
+				// Test ById API
+				expect(() => {
+					disableComponentById(entityId, componentB)
+				}).toThrow(TypeError)
+
+				// Test non-ID API
+				const location = getEntityLocation(entityId)
+				expect(() => {
+					disableComponent(location.chunkId, location.indexInChunk, componentB)
+				}).toThrow(TypeError)
+			})
+
+			it('should throw a TypeError when getting enabled indices for a non-enableable component', () => {
+				cleanup()
+				// componentB is not 'isEnableable'
+				const payload = compile({ componentB: {} })
+				instantiate(payload, 1)
+				flush()
+
+				const chunkId = getQuery({ with: [componentB] }).getChunks()[0]
+				const scratchBuffer = createScratchBuffer()
+
+				expect(() => {
+					getEnabled(chunkId, componentB, scratchBuffer)
+				}).toThrow(TypeError)
+			})
+
+			it('should throw a TypeError when checking if a non-enableable component is enabled', () => {
+				cleanup()
+				// componentB is not 'isEnableable'
+				const payload = compile({ componentB: {} })
+				const entityId = instantiate(payload, 1)
+				flush()
+
+				const location = getEntityLocation(entityId)
+
+				expect(() => {
+					isComponentEnabled(location.chunkId, location.indexInChunk, componentB)
+				}).toThrow(TypeError)
+			})
+		})
+	})
+
+	testManager.runAllTests()
 }
+
+ecs.registerTask({
+	name: 'EntityMaskManagerTest',
+	frequency: 'init',
+	type: 'main_thread',
+	function: runEntityMaskManagerTests,
+})

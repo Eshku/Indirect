@@ -1,10 +1,14 @@
 const { Kernel } = await import(`@managers/WorkerManager/Kernel.js`)
 const { entityStore, MAX_COMPONENTS, MAX_CHUNK_CAPACITY } = await import(`@managers/EntityManager/EntityManager.js`)
 import { DIRTY_HISTORY_LENGTH } from '../ComponentManager/ComponentSchema.js'
-import { JobWriter } from './JobWriter.js'
+import { TaskWriter } from './TaskWriter.js'
+import { TASK_TYPE, MAX_TASKS } from './TaskLayout.js'
+import { taskRegistry } from './TaskRegistry.js'
+import { taskDependencyResolver } from './TaskDependencyResolver.js'
 const { kernelRegistry } = await import(`@managers/SystemManager/KernelRegistry.js`)
 const { MPSCQueue, MPSC_QUEUE_CAPACITY } = await import(`@core/Algorithms/MPSCQueue.js`)
 const { WorkStealingDeque, NO_JOB_AVAILABLE, DEQUE_CAPACITY } = await import(`@core/Algorithms/WorkStealingDeque.js`)
+const { engineConfig } = await import(`../../../engineConfig.js`)
 
 import {
 	MAX_JOBS,
@@ -16,19 +20,25 @@ import {
 	JOB_PAYLOAD_OFFSET,
 	JOB_DEP_LIST_START_OFFSET,
 	JOB_DEP_LIST_COUNT_OFFSET,
-	JOB_SYSTEM_ID_OFFSET,
+	JOB_TASK_ID_OFFSET,
 	JOB_KERNEL_ID_OFFSET,
 	JOB_DEP_COUNTER_OFFSET,
 	JOB_TYPE,
 	JOB_AFFINITY,
+	ACCUMULATOR_OVERFLOW_MODE,
 } from './JobLayout.js'
 
-import { FRAME_STATE_TOTAL_JOBS_OFFSET, FRAME_STATE_COMPLETED_JOBS_OFFSET, FRAME_STATE_IDLE_THREADS_OFFSET, FRAME_STATE_BARRIER_COUNTER_OFFSET, FRAME_STATE_BARRIER_GENERATION_OFFSET, FRAME_STATE_SLEEP_GENERATION_OFFSET, FRAME_STATE_FRAME_GENERATION_OFFSET } from './FrameStateLayout.js'
-
-/**
- * Maps JOB_TYPE enum to method names for dependency lookups.
- */
-const JOB_TYPE_TO_METHOD_NAME = ['update', null, 'process']
+import {
+	FRAME_STATE_TOTAL_JOBS_OFFSET,
+	FRAME_STATE_COMPLETED_JOBS_OFFSET,
+	FRAME_STATE_IDLE_THREADS_OFFSET,
+	FRAME_STATE_BARRIER_COUNTER_OFFSET,
+	FRAME_STATE_BARRIER_GENERATION_OFFSET,
+	FRAME_STATE_SLEEP_GENERATION_OFFSET,
+	FRAME_STATE_FRAME_GENERATION_OFFSET,
+} from './FrameStateLayout.js'
+import { systemRegistry } from './SystemRegistry.js'
+import { executionContext } from '@core/ExecutionContext.js'
 
 /**
  * --- ARCHITECTURAL NOTE on Private LIFO Buffers ---
@@ -50,12 +60,72 @@ export class Scheduler {
 		this.workerManager = null
 		this.systemManager = null
 
+		// --- Cached SAB views (allocation-free hot-path access) ---
+		// The job-system SABs are allocated once in init() and never reallocated,
+		// so their TypedArray views are created once and reused across every job
+		// execution instead of allocating a fresh view wrapper on each call.
+		this.jobsView = null
+		this.dependentsView = null
+		this.frameState = null
+
+		// --- Frame Loop State (absorbed from the retired GameLoop) ---
+		// The Scheduler is now the sole owner of the frame loop: time management,
+		// frequency-group orchestration, rendering, and command-buffer barriers.
+		// The global version counter is incremented before each group execution.
+		this.globalVersion = 0
+		this.frameCounter = 0
+		this.FIXED_TIMESTEP = 1 / 60
+		this.MAX_ACCUMULATED_TIME = this.FIXED_TIMESTEP * 5
+		this.accumulator = 0.0
+
+		// Resolve accumulator overflow mode string to enum once at construction,
+		// avoiding per-frame string comparison in the hot path.
+		this.accumulatorOverflowMode = (() => {
+			switch (engineConfig.accumulatorOverflowMode) {
+				case 'cap':
+					return ACCUMULATOR_OVERFLOW_MODE.CAP
+				case 'drop':
+					return ACCUMULATOR_OVERFLOW_MODE.DROP
+				case 'carry':
+				default:
+					return ACCUMULATOR_OVERFLOW_MODE.CARRY
+			}
+		})()
+
+		// Max logic steps per frame. Caps how many fixed-timestep logic steps
+		// can execute in a single frame, regardless of accumulator size. This is
+		// the hard spiral-of-death ceiling: even if the accumulator is huge (e.g.
+		// after a long tab switch), we never run more than this many steps in one
+		// frame.
+		this.maxStepsPerFrame = engineConfig.maxStepsPerFrame
+
+		this._animationFrameId = null
+		this._lastTime = 0
+		this.isPaused = false
+		this.app = null
+		this.renderer = null
+
+		// --- Task-engine state ---
+		this.taskWriter = null // Reusable TaskWriter for partitioner pre-passes.
+		this.taskToJobIds = new Map() // Map<taskId, jobId[]> for the current group.
+		this.reusableBatchBuffer = [] // Reusable buffer for _enqueueInitialJobs batch distribution (avoids .slice()).
+		this.lastVersionByFreq = {} // Per-frequency lastProcessedVersion (reactivity).
+		this.timedAccumulators = new Map() // Per-timed-frequency accumulator.
+
+		// --- Reusable frame context (avoids per-group object allocation) ---
+		this.frameContext = {
+			deltaTime: 0,
+			alpha: 0,
+			currentVersion: 0,
+			lastVersion: 0,
+			frameCounter: 0,
+		}
+
 		this.sharedBuffers = {}
 		this.mainThreadDeque = null
 		this.mainThreadInbox = null
 		this.inboxDrain = new Uint32Array(MPSC_QUEUE_CAPACITY) // Pre-allocated buffer for drained jobs.
 		this.inboxDrainSize = 0 // Number of valid items in inboxDrain.
-		this.jobWriter = new JobWriter()
 		this.inboxDrainIndex = 0 // Current read position in inboxDrain.
 		this.allDeques = [] // Will hold all deque instances
 		this.mainThreadScratchBuffer = null
@@ -87,8 +157,24 @@ export class Scheduler {
 			this.dependencyNodePool[i] = { dependentId: 0, next: -1 }
 		}
 		this.dependencyNodeCounter = 0
-		this.systemToJobIds = new Map() // Map<systemId, jobId[]>
+
+		// --- Pre-allocated buffers for allocation-free _topoSort ---
+		// Task IDs are dense (1..nextTaskId-1), so we index directly by taskId.
+		this.topoInDegree = new Uint32Array(MAX_TASKS)
+		this.topoDependentsHead = new Int32Array(MAX_TASKS)
+		for (let i = 0; i < MAX_TASKS; i++) {
+			this.topoDependentsHead[i] = -1
+		}
+		this.topoDependentsNext = new Int32Array(MAX_DEPENDENTS)
+		this.topoDependentsTo = new Int32Array(MAX_DEPENDENTS)
+		this.topoQueue = new Int32Array(MAX_TASKS)
+		this.topoEdgeCounter = 0
+		this.topoQueueHead = 0
+		this.topoQueueTail = 0
+		this.topoOrder = new Int32Array(MAX_TASKS)
+
 		this.jobCounter = 0
+		this.maxJobCounterEver = 0
 		this.perFrameContext = null
 		this.nextDistributeThread = 1 // For round-robin distribution, starts at worker 1.
 		this.hasParallelJobs = false // Per-execution flag
@@ -105,6 +191,11 @@ export class Scheduler {
 		this.sharedBuffers.frameStateSAB = new SharedArrayBuffer(8 * JOB_STRIDE_IN_BYTES) // Increased size for frame generation
 		this.sharedBuffers.jobsSAB = new SharedArrayBuffer(MAX_JOBS * JOB_STRIDE_IN_BYTES)
 		this.sharedBuffers.dependentsSAB = new SharedArrayBuffer(MAX_DEPENDENTS * 4)
+
+		// Cache reusable TypedArray views over the (immutable) job-system SABs.
+		this.jobsView = new Int32Array(this.sharedBuffers.jobsSAB)
+		this.dependentsView = new Uint32Array(this.sharedBuffers.dependentsSAB)
+		this.frameState = new BigInt64Array(this.sharedBuffers.frameStateSAB)
 
 		// --- Main Thread Inbox (MPSC) Memory Allocation ---
 		// Allocate enough space to put head, tail, and write_claim pointers on separate cache lines.
@@ -148,6 +239,46 @@ export class Scheduler {
 		this.mainThreadKernelContext = {
 			getScratchBuffer: () => this.mainThreadScratchBuffer,
 		}
+
+		// --- Frame Loop References (absorbed from the retired GameLoop) ---
+		this.app = this.systemManager.app
+		this.renderer = this.systemManager.renderer
+
+		// The Scheduler owns a single reusable TaskWriter for partitioner pre-passes.
+		this.taskWriter = new TaskWriter()
+
+		// Now that all shared buffers have been allocated and registered above, we can
+		// fully initialize the workers with all the data they need. This MUST remain the
+		// last step so workers never start before the shared resources are registered.
+		await this.workerManager.initializeWorkers(engine)
+
+		// --- Visibility handling ---
+		// When runInBackground is false, pause the scheduler when the tab/window is
+		// hidden (minimized, backgrounded, or OS power save) and zero the delta on
+		// show, preventing catch-up bursts after AFK.
+		if (typeof document !== 'undefined') {
+			this._handleVisibilityChange = () => this._onVisibilityChange()
+			document.addEventListener('visibilitychange', this._handleVisibilityChange)
+			// Initial check in case the page starts hidden.
+			if (document.hidden) {
+				this.pause()
+			}
+		}
+	}
+
+	/**
+	 * Handles document visibility changes.
+	 * @private
+	 */
+	_onVisibilityChange() {
+		if (engineConfig.runInBackground) return
+		if (document.hidden) {
+			this.pause()
+		} else {
+			// Zero the delta so we don't catch up on missed frames after AFK.
+			this._lastTime = performance.now()
+			this.resume()
+		}
 	}
 
 	/**
@@ -159,50 +290,432 @@ export class Scheduler {
 	}
 
 	/**
-	 * Executes a given set of systems for the current frame/tick.
-	 * This is the main entry point for the scheduler. It builds the job graph,
-	 * orchestrates worker execution, and returns a promise that resolves when
-	 * all work for this set of systems is complete.
+	 * Starts the main frame loop.
+	 * This loop manages a fixed timestep for gameplay logic and variable updates for other systems.
+	 * (Absorbed from the retired GameLoop.)
+	 */
+	start() {
+		this.app.stop()
+
+		this._lastTime = performance.now()
+		this._boot()
+	}
+
+	/**
+	 * Runs a single frequency group: primes reactivity versions, updates the shared
+	 * execution context, and dispatches the group's tasks via executeGroup().
+	 * @param {string|number} frequency
+	 * @param {number} deltaTime
+	 * @param {number} alpha
+	 */
+	async _runGroup(frequency, deltaTime, alpha) {
+		const taskIds = taskRegistry.getTaskIdsForFrequency(frequency)
+		if (taskIds.length === 0) return
+
+		this.globalVersion++
+		const groupRunVersion = this.globalVersion
+		const frameContext = this.frameContext
+		frameContext.deltaTime = deltaTime
+		frameContext.alpha = alpha
+		frameContext.currentVersion = groupRunVersion
+		frameContext.lastVersion = this.lastVersionByFreq[frequency] || 0
+		frameContext.frameCounter = this.frameCounter
+		executionContext.update(frameContext)
+		await this.executeGroup(frequency, frameContext, this.frameCounter)
+		this.lastVersionByFreq[frequency] = groupRunVersion
+	}
+
+	/**
+	 * One-time startup: runs INIT-frequency tasks through a dedicated, sequential,
+	 * main-thread, awaitable pass, flushes structural changes, then starts the RAF loop.
+	 */
+	async _boot() {
+		await this._runInitTasks()
+		this._flushCommandBuffer()
+		this._loop()
+	}
+
+	/**
+	 * Runs INIT-frequency tasks through a dedicated, sequential, main-thread,
+	 * awaitable pass. Init is user-defined one-time setup (asset preloads, async
+	 * initialization), so — unlike per-frame groups routed through the parallel
+	 * `executeGroup` job graph — it runs strictly on the main thread, in
+	 * resolver-derived dependency order, and each task function may be async.
 	 *
-	 * @param {import('./System.js').System[]} systems - The array of systems to execute.
+	 * This path is invoked ONCE, before the RAF loop, and allocates only a small
+	 * one-time topological-sort structure. It never touches the synchronous
+	 * parallel hot paths, which stay promise-free.
+	 *
+	 * FUTURE (deferred): init tasks currently run sequentially. If a need arises
+	 * to parallelize independent init tasks, this is the place to fan them out —
+	 * kept main-thread-only and sequential for now.
+	 */
+	async _runInitTasks() {
+		const initTaskIds = taskRegistry.getTaskIdsForFrequency('init')
+		if (initTaskIds.length === 0) return
+
+		// Deterministic dependency order from the resolver's init DAG.
+		const prereqs = taskDependencyResolver.getPrerequisitesForFrequency('init')
+		const order = this._topoSort(initTaskIds, prereqs)
+
+		// Prime reactivity/execution context once for the whole init pass.
+		this.globalVersion++
+		const runVersion = this.globalVersion
+		const frameContext = this.frameContext
+		frameContext.deltaTime = 0
+		frameContext.alpha = 0
+		frameContext.currentVersion = runVersion
+		frameContext.lastVersion = this.lastVersionByFreq['init'] || 0
+		frameContext.frameCounter = this.frameCounter
+		executionContext.update(frameContext)
+
+		for (let i = 0; i < order.length; i++) {
+			const task = taskRegistry.getTask(order[i])
+			if (!task || !task.function) continue
+			await task.function(frameContext)
+		}
+
+		this.lastVersionByFreq['init'] = runVersion
+	}
+
+	/**
+	 * Allocation-free Kahn's topological sort over a task prerequisite map.
+	 * Uses pre-allocated flat arrays indexed by taskId instead of Maps/Sets.
+	 * Returns task IDs in an order where every task follows its prerequisites.
+	 * Ties are broken by ascending taskId (registration order) for determinism.
+	 * Cycle detection is handled upstream by TaskDependencyResolver, so the graph is a DAG.
+	 * @param {number[]} taskIds
+	 * @param {Map<number, number[]>} prereqs - taskId -> prerequisite taskIds
+	 * @returns {number[]}
+	 * @private
+	 */
+	_topoSort(taskIds, prereqs) {
+		// Reset only touched entries in pre-allocated buffers.
+		for (let i = 0; i < taskIds.length; i++) {
+			const id = taskIds[i]
+			this.topoInDegree[id] = 0
+			this.topoDependentsHead[id] = -1
+		}
+
+		// Build dependent linked lists and in-degree counts.
+		this.topoEdgeCounter = 0
+		for (let i = 0; i < taskIds.length; i++) {
+			const id = taskIds[i]
+			const prereqList = prereqs.get(id)
+			if (!prereqList) continue
+			this.topoInDegree[id] = prereqList.length
+			for (let p = 0; p < prereqList.length; p++) {
+				const prereqId = prereqList[p]
+				const edgeIdx = this.topoEdgeCounter++
+				this.topoDependentsTo[edgeIdx] = id
+				this.topoDependentsNext[edgeIdx] = this.topoDependentsHead[prereqId]
+				this.topoDependentsHead[prereqId] = edgeIdx
+			}
+		}
+
+		// Initialize queue with zero in-degree tasks (sorted by taskId for determinism).
+		this.topoQueueHead = 0
+		this.topoQueueTail = 0
+		for (let i = 0; i < taskIds.length; i++) {
+			const id = taskIds[i]
+			if (this.topoInDegree[id] === 0) {
+				this.topoQueue[this.topoQueueTail++] = id
+			}
+		}
+
+		// Kahn's algorithm.
+		let orderLen = 0
+		while (this.topoQueueHead < this.topoQueueTail) {
+			const id = this.topoQueue[this.topoQueueHead++]
+			this.topoOrder[orderLen++] = id
+			let edgeIdx = this.topoDependentsHead[id]
+			while (edgeIdx !== -1) {
+				const dep = this.topoDependentsTo[edgeIdx]
+				const d = this.topoInDegree[dep] - 1
+				this.topoInDegree[dep] = d
+				if (d === 0) {
+					this.topoQueue[this.topoQueueTail++] = dep
+				}
+				edgeIdx = this.topoDependentsNext[edgeIdx]
+			}
+		}
+
+		// tiny little alloc.
+		return this.topoOrder.subarray(0, orderLen)
+	}
+
+	/**
+	 * Pauses the frame loop. It will complete the current frame if one is in progress,
+	 * but will not start a new one.
+	 */
+	pause() {
+		this.isPaused = true
+		console.log('[Scheduler] Paused.')
+	}
+
+	/**
+	 * Resumes the frame loop if it was paused.
+	 */
+	resume() {
+		if (!this.isPaused) return
+		this.isPaused = false
+		console.log('[Scheduler] Resumed.')
+		// Reset time to avoid a large deltaTime spike after the pause.
+		this._lastTime = performance.now()
+		// Request a new animation frame to restart the loop.
+		if (!this._animationFrameId) {
+			this._loop()
+		}
+	}
+
+	/**
+	 * The core async frame loop, driven by requestAnimationFrame.
+	 * @private
+	 */
+	// --- FRAME LIFECYCLE ---
+	// The order of operations within this single `_loop` function defines the entire frame lifecycle.
+	// Since we have disabled PIXI's internal ticker by calling `app.stop()`, we are in full
+	// control of the render pipeline.
+	//
+	// The sequence is as follows:
+	// 1. Calculate `rawDeltaTime`.
+	// 2. Run `input` systems (e.g., for low-latency input like the cursor).
+	// 3. Run `logic` systems in a loop for deterministic game logic (e.g., physics).
+	// 4. Run any other dynamically timed system groups (e.g., for infrequent UI updates).
+	// 5. Run `pre-render` systems for per-frame logic (e.g., camera, interpolation).
+	// 6. Flush `entityCommandBuffer` to apply all structural ECS changes.
+	// 7. **Render Phase**: Render task calls `renderer.render()` + PerformanceMonitor captures full-frame timing.
+	// 8. Request the next animation frame.
+	// The loop is defined as an arrow function class field to automatically bind `this`.
+	// This avoids the need for `.bind(this)` in the constructor or creating a new
+	// function on every frame for `requestAnimationFrame`, which is a performance anti-pattern.
+	_loop = async () => {
+		if (!this.systemManager) return // Loop has been destroyed
+		if (this.isPaused) {
+			// If paused, ensure any scheduled frame is cancelled.
+			if (this._animationFrameId) {
+				cancelAnimationFrame(this._animationFrameId)
+				this._animationFrameId = null
+			}
+			return
+		}
+
+		const currentTime = performance.now()
+		const rawDeltaTime = (currentTime - this._lastTime) / 1000.0
+		this._lastTime = currentTime
+
+		this.frameCounter++
+
+		// --- 1. Logic Phase (Fixed Timestep) ---
+		// This loop ensures deterministic updates for gameplay and physics.
+		this.accumulator += Math.min(rawDeltaTime, this.MAX_ACCUMULATED_TIME)
+
+		// --- Optional: handle accumulator overflow to prevent spiral-of-death ---
+		// accumulatorOverflowMode (resolved once at construction):
+		//   CARRY  (default) — Carry over excess accumulator. Determinism preserved.
+		//   CAP          — Cap accumulator at MAX_ACCUMULATED_TIME (slow motion).
+		//   DROP         — Skip logic steps when accumulator exceeds cap (drop frames).
+		if (this.accumulatorOverflowMode === ACCUMULATOR_OVERFLOW_MODE.CAP) {
+			this.accumulator = Math.min(this.accumulator, this.MAX_ACCUMULATED_TIME)
+		} else if (this.accumulatorOverflowMode === ACCUMULATOR_OVERFLOW_MODE.DROP) {
+			if (this.accumulator > this.MAX_ACCUMULATED_TIME) {
+				this.accumulator = 0
+			}
+		}
+
+		// Step counter for maxStepsPerFrame enforcement. Reset each frame.
+		let stepsThisFrame = 0
+
+		while (this.accumulator >= this.FIXED_TIMESTEP) {
+			// Enforce max steps per frame to prevent spiral-of-death even with
+			// large accumulator (e.g. after tab switch). This is the hard ceiling
+			// independent of accumulator mode.
+			if (stepsThisFrame >= this.maxStepsPerFrame) break
+			await this._runGroup('logic', this.FIXED_TIMESTEP, 0)
+
+			// --- Flush after each logic step ---
+			// Primary synchronization point for the ECS. It ensures that structural changes
+			// made during a version are applied and visible to all systems running in the next version.
+			// This is crucial for reactive systems and for maintaining
+			// a consistent world state, especially when multiple logic ticks are processed in a single
+			// frame during lag catch-up.
+			this._flushCommandBuffer()
+
+			this.accumulator -= this.FIXED_TIMESTEP
+			stepsThisFrame++
+		}
+
+		// --- 2. Timed Tasks Phase (Variable Timestep) ---
+		// Handles custom-timed frequencies (e.g., 10 FPS UI updates). Runs AFTER the
+		// logic loop so timed tasks can react to the latest logic-group state changes.
+		for (const [freq, taskIds] of taskRegistry.tasksByFrequency.timed) {
+			if (taskIds.length === 0) continue
+			let acc = this.timedAccumulators.get(freq) || 0
+			acc += rawDeltaTime
+			const interval = 1 / freq
+			if (acc >= interval) {
+				await this._runGroup(freq, acc, 0)
+				acc = 0
+			}
+			this.timedAccumulators.set(freq, acc)
+		}
+
+		// --- Pre-Render Sync Point ---
+		// Critical synchronization point: flush so structural changes from input/logic/timed
+		// groups are visible to the pre-render group in the same frame. (The logic loop has its
+		// own per-tick flush; this covers input/timed commands and logic if the loop didn't run.)
+		this._flushCommandBuffer()
+
+		// --- 4. Pre-Render Phase (Variable Timestep with Interpolation) ---
+		// Runs every frame for smooth rendering/interpolation, regardless of logic ticks.
+		// ECS systems that prepare data for rendering (SyncTransforms, SpriteFactory, Camera, etc.)
+		const alpha = this.accumulator / this.FIXED_TIMESTEP
+		await this._runGroup('pre-render', rawDeltaTime, alpha)
+
+		// --- 5. Render Phase ---
+		// Render task runs renderer.render() and records its own timing.
+		// PerformanceMonitor runs after Render within this group to capture full-frame timing.
+		await this._runGroup('render', rawDeltaTime, alpha)
+
+		// --- 6. Post-Execution Frame Finalization ---
+
+		// Reset per-frame timing data for the next frame.
+		this.systemManager.clearSystemTimings()
+
+		// --- 6. Request Next Frame ---
+		this._animationFrameId = requestAnimationFrame(this._loop)
+	}
+
+	_flushCommandBuffer() {
+		// A command buffer flush is an atomic event that advances the world state.
+		// We increment the global version *before* flushing to get a new, unique version for these changes.
+		this.globalVersion++
+		const flushVersion = this.globalVersion
+		const cbStartTime = performance.now()
+
+		this.systemManager.commandBufferExecutor.flush(this.systemManager.entityCommandBuffer, flushVersion)
+		const cbEndTime = performance.now()
+		// Immediately after flushing, broadcast the structural changes to workers.
+		// This ensures workers have the latest world state before any new jobs are scheduled.
+		this.workerManager.broadcastDeltas()
+		this.systemManager.recordSystemTiming('Entity Command Buffer', 'total', cbEndTime - cbStartTime)
+	}
+
+	/**
+	 * Destroys the frame loop and cleans up resources.
+	 * Note: shared buffers are intentionally NOT freed here; the SystemManager still
+	 * tears down registries afterwards. We only stop the loop and drop render refs.
+	 */
+	destroy() {
+		if (this._animationFrameId) {
+			cancelAnimationFrame(this._animationFrameId)
+			this._animationFrameId = null
+		}
+		if (typeof document !== 'undefined' && this._handleVisibilityChange) {
+			document.removeEventListener('visibilitychange', this._handleVisibilityChange)
+		}
+		this.app = null
+		this.renderer = null
+		this.systemManager = null
+	}
+
+	/**
+	 * Executes one frequency group's systems for the current tick.
+	 * Called internally by `_loop()` once per group (input/logic/timed/pre-render/render).
+	 * It resets per-execution state, builds the job graph, serializes it to the
+	 * shared buffers, enqueues ready jobs, signals workers (if parallel work
+	 * exists), and returns a promise that resolves when all work is complete.
+	 *
+	 * @param {string|number} frequency - The frequency bucket to run (e.g. 'logic', or a timed number).
 	 * @param {object} perFrameContext - The context object (deltaTime, etc.) for this execution.
 	 * @param {number} frameId - A unique, incrementing ID for the current frame execution.
 	 * @returns {Promise<void>} A promise that resolves when all jobs are complete.
 	 */
-	async execute(systems, perFrameContext, frameId) {
-		if (systems.length === 0) {
-			return
-		}
-
-		// 1. Reset per-execution state
+	async executeGroup(frequency, perFrameContext, frameId) {
+		// 1. Reset per-execution state.
 		this._reset()
-
-		// Store the context for this specific execution.
 		this.perFrameContext = perFrameContext
 
-		// 2. Build the Job Graph (as internal data structures)
-		this._buildGraph(systems, perFrameContext)
+		const jobsView = this.jobsView
 
-		// Check if any parallel jobs were created.
-		this.hasParallelJobs = this.jobs.some(job => job.type === JOB_TYPE.KERNEL)
+		// 2. Pre-pass: partitioner tasks emit kernel jobs directly into the SAB.
+		this.taskWriter.reset({ jobsView, jobCounter: 0 })
+		const partitioners = taskRegistry.getPartitionersForFrequency(frequency)
+		for (let p = 0; p < partitioners.length; p++) {
+			const ptask = taskRegistry.getTask(partitioners[p])
+			if (ptask && ptask.function) ptask.function(this.taskWriter, perFrameContext)
+		}
+		let jobCounter = this.taskWriter.jobCounter
 
-		// 3. Write the graph data to the SharedArrayBuffers.
+		// 3. Build in-memory job records for the emitted kernel jobs (read back from
+		//    the SAB), then create one MAIN job per work task in the group.
+		this.taskToJobIds.clear()
+		this.hasParallelJobs = false
+
+		for (let jobId = 0; jobId < jobCounter; jobId++) {
+			const off = jobId * JOB_STRIDE_IN_U32
+			const taskId = jobsView[off + JOB_TASK_ID_OFFSET]
+			const job = this.jobs[jobId]
+			job.id = jobId
+			job.taskId = taskId
+			job.type = JOB_TYPE.KERNEL
+			job.kernelId = jobsView[off + JOB_KERNEL_ID_OFFSET]
+			job.payload = jobsView[off + JOB_PAYLOAD_OFFSET] & 0x00ffffff
+			job.affinity = JOB_AFFINITY.ANY_THREAD
+			job.dependencyCounter = 0
+			job.system = null
+			if (!this.taskToJobIds.has(taskId)) this.taskToJobIds.set(taskId, [])
+			this.taskToJobIds.get(taskId).push(jobId)
+			this.hasParallelJobs = true
+		}
+
+		const groupTaskIds = taskRegistry.getTaskIdsForFrequency(frequency)
+		for (let t = 0; t < groupTaskIds.length; t++) {
+			const task = taskRegistry.getTask(groupTaskIds[t])
+			if (!task || task.type !== TASK_TYPE.MAIN_THREAD) continue
+			const jobId = jobCounter++
+			const job = this.jobs[jobId]
+			job.id = jobId
+			job.taskId = task.id
+			job.type = JOB_TYPE.MAIN
+			job.kernelId = 0
+			job.payload = 0
+			job.affinity = JOB_AFFINITY.MAIN_THREAD
+			job.dependencyCounter = 0
+			job.system = null
+			if (!this.taskToJobIds.has(task.id)) this.taskToJobIds.set(task.id, [])
+			this.taskToJobIds.get(task.id).push(jobId)
+		}
+
+		this.jobCounter = jobCounter
+		if (jobCounter > this.maxJobCounterEver) {
+			this.maxJobCounterEver = jobCounter
+		}
+
+		// 4. Apply the pre-computed task-level dependency edges to the jobs.
+		const prereqs = taskDependencyResolver.getPrerequisitesForFrequency(frequency)
+		for (const [taskId, prereqTaskIds] of prereqs) {
+			const dependentJobIds = this.taskToJobIds.get(taskId)
+			if (!dependentJobIds) continue
+			for (let pi = 0; pi < prereqTaskIds.length; pi++) {
+				const prereqJobIds = this.taskToJobIds.get(prereqTaskIds[pi])
+				if (!prereqJobIds) continue
+				for (let pj = 0; pj < prereqJobIds.length; pj++) {
+					for (let dj = 0; dj < dependentJobIds.length; dj++) {
+						this._addDependency(this.jobs[prereqJobIds[pj]], this.jobs[dependentJobIds[dj]])
+					}
+				}
+			}
+		}
+
+		// 5. Serialize, enqueue ready jobs, signal workers if parallel, then run.
 		this._writeGraphToSAB()
-
-		// 4. Find and enqueue all jobs that are initially ready to run.
 		this._enqueueInitialJobs()
-
-		// 5. Signal workers to start processing, ONLY if there is parallel work.
 		if (this.hasParallelJobs) {
 			this._signalNewFrame()
 		}
 
-		// 6. Return a promise that resolves upon completion.
-		// The main thread will now participate in the work-stealing loop
-		// until all jobs are complete.
-		return new Promise(resolve => {
-			this._mainThreadWorkLoop(resolve, frameId)
-		})
+		return this._mainThreadWorkLoop(frameId)
 	}
 
 	/**
@@ -210,25 +723,30 @@ export class Scheduler {
 	 * @private
 	 */
 	_reset() {
-		this.jobCounter = 0
-		this.dependencyNodeCounter = 0
-		this.systemToJobIds.clear()
-		this.perFrameContext = null
-		this.inboxDrainSize = 0
-		this.inboxDrainIndex = 0
-		for (let i = 0; i < MAX_JOBS; i++) {
+		const limit = Math.max(this.maxJobCounterEver, this.jobCounter)
+		for (let i = 0; i < limit; i++) {
 			this.jobs[i].dependentsHead = -1
 			this.jobs[i].dependentsTail = -1
 			this.jobs[i].dependentsCount = 0
+			this.jobs[i].taskId = 0
+			this.jobs[i].type = 0
+			this.jobs[i].kernelId = 0
+			this.jobs[i].payload = 0
+			this.jobs[i].affinity = 0
+			this.jobs[i].dependencyCounter = 0
 			this.jobs[i].system = null
-			this.jobs[i].reads = null
-			this.jobs[i].writes = null
 		}
+		this.jobCounter = 0
+		this.dependencyNodeCounter = 0
+		this.taskToJobIds.clear()
+		this.perFrameContext = null
+		this.inboxDrainSize = 0
+		this.inboxDrainIndex = 0
 		this.hasParallelJobs = false
 
 		this.nextDistributeThread = 1 // Reset round-robin counter.
 		// Reset per-frame atomic counters.
-		const frameState = new BigInt64Array(this.sharedBuffers.frameStateSAB)
+		const frameState = this.frameState
 		Atomics.store(frameState, FRAME_STATE_COMPLETED_JOBS_OFFSET, 0n)
 		Atomics.store(frameState, FRAME_STATE_IDLE_THREADS_OFFSET, 0n)
 		Atomics.store(frameState, FRAME_STATE_BARRIER_COUNTER_OFFSET, 0n)
@@ -244,154 +762,9 @@ export class Scheduler {
 	}
 
 	_signalNewFrame() {
-		const frameState = new BigInt64Array(this.sharedBuffers.frameStateSAB)
+		const frameState = this.frameState
 		Atomics.add(frameState, FRAME_STATE_FRAME_GENERATION_OFFSET, 1n)
 		Atomics.notify(frameState, FRAME_STATE_FRAME_GENERATION_OFFSET, Infinity)
-	}
-
-	/**
-	 * Builds the dependency graph for the given systems.
-	 * This implements the two-pass process from the architectural plan.
-	 * @param {import('./System.js').System[]} systems - The systems to include in the graph.
-	 * @param {object} perFrameContext - The context for this execution.
-	 * @private
-	 */
-	_buildGraph(systems, perFrameContext) {
-		// --- Pass 1: Create all jobs and map systems to their job IDs ---
-		if (this.jobs.length > MAX_JOBS) {
-			throw new Error(`[Scheduler] Exceeded MAX_JOBS (${this.jobs.length}/${MAX_JOBS}). Increase MAX_JOBS constant.`)
-		}
-
-		const jobsView = new Int32Array(this.sharedBuffers.jobsSAB)
-
-		// This pass populates `this.jobs` and `this.systemToJobIds`.
-		for (const system of systems) {
-			const jobIdsForSystem = []
-			const systemName = system.constructor.name
-
-			// Get the pre-analyzed, cached metadata for this system.
-			const systemId = this.systemManager.getSystemId(systemName)
-			const metadata = this.systemManager.systemMetadataCache.get(systemId)
-			if (!metadata) {
-				console.warn(`[Scheduler] Could not find cached metadata for system "${systemName}". Skipping.`)
-				continue
-			}
-
-			// A. Create UPDATE job (if update() exists)
-			if (metadata.hasUpdate) {
-				const jobId = this.jobCounter++
-				const job = this.jobs[jobId]
-
-				job.id = jobId
-				job.systemId = systemId
-				job.system = system
-				job.type = JOB_TYPE.UPDATE
-				job.dependencyCounter = 0
-				job.affinity = JOB_AFFINITY.MAIN_THREAD
-				jobIdsForSystem.push(jobId)
-				job.kernelId = 0 // Reset/default
-
-				const deps = metadata.dependencies.get(JOB_TYPE.UPDATE) || {}
-				job.reads = deps.reads || new Set()
-				job.writes = deps.writes || new Set()
-			}
-
-			// B. Create KERNEL jobs (if schedule() exists)
-			if (metadata.hasSchedule) {
-				const scheduleStartTime = performance.now()
-
-				const startJobIndex = this.jobCounter
-
-				// Reuse the single JobWriter instance.
-				this.jobWriter.reset({
-					jobsView: jobsView,
-					jobCounter: this.jobCounter,
-					systemId: systemId,
-				})
-				system.schedule(this.jobWriter, perFrameContext)
-
-				// The writer has written the raw job data to the SAB. Now, the Scheduler
-				// builds the in-memory representation needed for dependency resolution.
-				const endJobIndex = this.jobWriter.jobCounter
-				for (let jobId = startJobIndex; jobId < endJobIndex; jobId++) {
-					const jobOffset = jobId * JOB_STRIDE_IN_U32
-					const kernelId = jobsView[jobOffset + JOB_KERNEL_ID_OFFSET]
-					const payload = jobsView[jobOffset + JOB_PAYLOAD_OFFSET] & 0x00ffffff
-
-					const kernelMeta = kernelRegistry.kernelMetadata.get(kernelId)
-					if (!kernelMeta) {
-						console.warn(`[Scheduler] Could not find metadata for kernel with ID ${kernelId}.`)
-						continue
-					}
-
-					const job = this.jobs[jobId]
-					job.id = jobId
-					job.systemId = systemId
-					job.system = system
-					job.type = JOB_TYPE.KERNEL
-					job.kernelId = kernelId
-					job.payload = payload
-					job.dependencyCounter = 0
-					job.affinity = JOB_AFFINITY.ANY_WORKER
-
-					const deps = metadata.dependencies.get(kernelId) || {}
-					job.reads = deps.reads || new Set()
-					job.writes = deps.writes || new Set()
-
-					jobIdsForSystem.push(jobId)
-				}
-				this.jobCounter = endJobIndex // Update the main counter.
-
-				const scheduleEndTime = performance.now()
-				// Record the time it took to create the job definitions.
-				this.systemManager.recordSystemTiming(systemId, JOB_TYPE.KERNEL, scheduleEndTime - scheduleStartTime)
-
-				if (this.jobCounter >= MAX_JOBS) {
-					throw new Error(`[Scheduler] Exceeded MAX_JOBS. Increase MAX_JOBS constant.`)
-				}
-			}
-
-			// C. Create PROCESS job (if process() exists)
-			if (metadata.hasProcess) {
-				const jobId = this.jobCounter++
-				const job = this.jobs[jobId]
-				job.id = jobId
-				job.systemId = systemId
-				job.system = system
-				job.type = JOB_TYPE.PROCESS
-				job.dependencyCounter = 0
-				job.affinity = JOB_AFFINITY.MAIN_THREAD
-				jobIdsForSystem.push(jobId)
-				job.kernelId = 0 // Reset/default
-
-				const deps = metadata.dependencies.get(JOB_TYPE.PROCESS) || {}
-				job.reads = deps.reads || new Set()
-				job.writes = deps.writes || new Set()
-			}
-
-			if (jobIdsForSystem.length > 0) {
-				this.systemToJobIds.set(systemId, jobIdsForSystem)
-			}
-		}
-
-		// --- Pass 2: Resolve all dependencies ---
-		// This pass iterates through all created jobs and wires up their
-		// dependency counters and dependent lists based on the rules in the plan.
-
-		// The order of resolution here is important to follow the priority rules.
-		// We will add dependencies in stages.
-
-		// 1. Resolve `runsAfter` (Control-flow) dependencies. (Highest Priority)
-		this._resolveControlFlowDependencies(systems)
-
-		// 2. Resolve local phase (`update`->`schedule`->`process`) dependencies.
-		this._resolveLocalPhaseDependencies()
-
-		// 3. Resolve `reads`/`writes` (Data-flow) dependencies. (Default)
-		this._resolveDataFlowDependencies()
-
-		// 4. Detect and throw on circular dependencies. (Final validation)
-		this._detectAndThrowOnCycles()
 	}
 
 	/**
@@ -400,9 +773,9 @@ export class Scheduler {
 	 * @private
 	 */
 	_writeGraphToSAB() {
-		const jobsView = new Int32Array(this.sharedBuffers.jobsSAB)
-		const dependentsView = new Uint32Array(this.sharedBuffers.dependentsSAB) // This is fine, not used with wait/notify
-		const frameState = new BigInt64Array(this.sharedBuffers.frameStateSAB)
+		const jobsView = this.jobsView
+		const dependentsView = this.dependentsView
+		const frameState = this.frameState
 
 		let dependentsWriteIndex = 0
 
@@ -410,13 +783,13 @@ export class Scheduler {
 			const job = this.jobs[i]
 			const jobOffset = job.id * JOB_STRIDE_IN_U32
 
-			// For non-KERNEL jobs (UPDATE/PROCESS), their data has not been written to the SAB yet.
-			// The JobWriter only handles KERNEL jobs. So we write them here.
+			// For non-KERNEL jobs (MAIN), their data has not been written to the SAB yet.
+			// The TaskWriter only handles KERNEL jobs. So we write MAIN jobs here.
 			if (job.type !== JOB_TYPE.KERNEL) {
 				const jobPayload = (job.type << 24) | (job.payload || 0)
 				jobsView[jobOffset + JOB_AFFINITY_OFFSET] = job.affinity
 				jobsView[jobOffset + JOB_PAYLOAD_OFFSET] = jobPayload
-				jobsView[jobOffset + JOB_SYSTEM_ID_OFFSET] = job.systemId
+				jobsView[jobOffset + JOB_TASK_ID_OFFSET] = job.taskId
 				jobsView[jobOffset + JOB_KERNEL_ID_OFFSET] = 0 // Sentinel for non-kernel jobs
 			}
 
@@ -429,9 +802,10 @@ export class Scheduler {
 			while (currentNodeIndex !== -1) {
 				const node = this.dependencyNodePool[currentNodeIndex]
 				if (dependentsWriteIndex >= MAX_DEPENDENTS) {
-					throw new Error(
-						`[Scheduler] Exceeded MAX_DEPENDENTS (${dependentsWriteIndex}/${MAX_DEPENDENTS}). Increase MAX_DEPENDENTS constant.`,
+					console.warn(
+						`[Scheduler] Exceeded MAX_DEPENDENTS (${dependentsWriteIndex}/${MAX_DEPENDENTS}). Dropping remaining dependents.`,
 					)
+					break
 				}
 				dependentsView[dependentsWriteIndex++] = node.dependentId
 				currentNodeIndex = node.next
@@ -458,7 +832,7 @@ export class Scheduler {
 	 * @private
 	 */
 	_enqueueInitialJobs() {
-		const jobsView = new Int32Array(this.sharedBuffers.jobsSAB)
+		const jobsView = this.jobsView
 		const readyAnyWorkerJobs = []
 
 		// 1. Collect all ready jobs, routing Main-Thread-Only (MTO) jobs immediately.
@@ -493,9 +867,16 @@ export class Scheduler {
 				const start = jobIndex
 				const end = start + jobsForThisWorker
 
-				const jobSlice = readyAnyWorkerJobs.slice(start, end) //!
+				// Manual copy instead of .slice() to avoid allocating a new array per batch.
+				// Might theoretically be less efficient than slice() due to V8 optimizations, but we want to avoid GC pressure.
+				// impact should be negligible either way.
+				const buffer = this.reusableBatchBuffer
+				buffer.length = jobsForThisWorker
+				for (let b = 0; b < jobsForThisWorker; b++) {
+					buffer[b] = readyAnyWorkerJobs[start + b]
+				}
 				// This is a special, non-thread-safe push for the initial setup phase.
-				this.allDeques[workerId].batchPush(jobSlice)
+				this.allDeques[workerId].batchPush(buffer)
 				jobIndex = end
 			}
 		}
@@ -504,66 +885,58 @@ export class Scheduler {
 	/**
 	 * The main thread's work-stealing loop. It processes its own jobs and
 	 * steals from workers when idle.
-	 * @param {Function} resolve - The promise resolver to call when all work is done.
 	 * @param {number} frameId - The current frame ID for context.
+	 * @returns {Promise<void>} Resolves when all jobs for this group are complete.
 	 * @private
 	 */
-	_mainThreadWorkLoop(resolve, frameId) {
-		const frameState = new BigInt64Array(this.sharedBuffers.frameStateSAB)
+	async _mainThreadWorkLoop(frameId) {
+		const frameState = this.frameState
 		const totalJobs = Atomics.load(frameState, FRAME_STATE_TOTAL_JOBS_OFFSET)
 
-		// This is the main execution loop for the main thread.
-		const workLoop = async () => {
-			let completedJobs = Atomics.load(frameState, FRAME_STATE_COMPLETED_JOBS_OFFSET)
+		let completedJobs = Atomics.load(frameState, FRAME_STATE_COMPLETED_JOBS_OFFSET)
 
-			while (completedJobs < totalJobs) {
-				const jobId = this._findJobForMainThread()
+		while (completedJobs < totalJobs) {
+			const jobId = this._findJobForMainThread()
 
-				if (jobId !== -1) {
+			if (jobId !== -1) {
 				this._executeJob(jobId, 0, frameId)
-				} else {
-					// No job found. Go to sleep until woken up by another thread.
-					await this._goToSleep(frameId)
-				}
-				completedJobs = Atomics.load(frameState, FRAME_STATE_COMPLETED_JOBS_OFFSET)
+			} else {
+				// No job found. Go to sleep until woken up by another thread.
+				await this._goToSleep(frameId)
 			}
-
-			// If there were no parallel jobs, no workers were activated, so we can skip the barrier.
-			if (this.hasParallelJobs) {
-				// --- End-of-Frame Barrier ---
-				// All jobs for this group are complete. The main thread must now participate
-				// in a barrier to ensure all workers have also finished their loops before proceeding.
-				const totalThreads = this.workerManager.totalThreads
-				const counterOffset = FRAME_STATE_BARRIER_COUNTER_OFFSET
-				const generationOffset = FRAME_STATE_BARRIER_GENERATION_OFFSET
-
-				// 1. Capture the current barrier generation.
-				const myGeneration = Atomics.load(frameState, generationOffset)
-
-				// 2. Atomically increment the counter of threads at the barrier.
-				const count = Atomics.add(frameState, counterOffset, 1n) + 1n
-
-				if (count === BigInt(totalThreads)) {
-					// 3a. I am the LAST thread. Reset the counter for the next frame.
-					Atomics.store(frameState, counterOffset, 0n)
-					// 3b. Increment the generation to release the waiting threads.
-					Atomics.add(frameState, generationOffset, 1n)
-					// 3c. Notify all waiting threads that the generation has changed.
-					Atomics.notify(frameState, generationOffset, totalThreads - 1)
-				} else {
-					// 4. I am NOT the last thread. Wait for the generation to change.
-					// The wait is in a loop to handle spurious wakeups.
-					while (Atomics.load(frameState, generationOffset) === myGeneration) {
-						await Atomics.waitAsync(frameState, generationOffset, myGeneration).value
-					}
-				}
-			}
-
-			resolve()
+			completedJobs = Atomics.load(frameState, FRAME_STATE_COMPLETED_JOBS_OFFSET)
 		}
 
-		// Start the loop.
-		workLoop()
+		// If there were no parallel jobs, no workers were activated, so we can skip the barrier.
+		if (this.hasParallelJobs) {
+			// --- End-of-Frame Barrier ---
+			// All jobs for this group are complete. The main thread must now participate
+			// in a barrier to ensure all workers have also finished their loops before proceeding.
+			const totalThreads = this.workerManager.totalThreads
+			const counterOffset = FRAME_STATE_BARRIER_COUNTER_OFFSET
+			const generationOffset = FRAME_STATE_BARRIER_GENERATION_OFFSET
+
+			// 1. Capture the current barrier generation.
+			const myGeneration = Atomics.load(frameState, generationOffset)
+
+			// 2. Atomically increment the counter of threads at the barrier.
+			const count = Atomics.add(frameState, counterOffset, 1n) + 1n
+
+			if (count === BigInt(totalThreads)) {
+				// 3a. I am the LAST thread. Reset the counter for the next frame.
+				Atomics.store(frameState, counterOffset, 0n)
+				// 3b. Increment the generation to release the waiting threads.
+				Atomics.add(frameState, generationOffset, 1n)
+				// 3c. Notify all waiting threads that the generation has changed.
+				Atomics.notify(frameState, generationOffset, totalThreads - 1)
+			} else {
+				// 4. I am NOT the last thread. Wait for the generation to change.
+				// The wait is in a loop to handle spurious wakeups.
+				while (Atomics.load(frameState, generationOffset) === myGeneration) {
+					await Atomics.waitAsync(frameState, generationOffset, myGeneration).value
+				}
+			}
+		}
 	}
 
 	/**
@@ -632,7 +1005,7 @@ export class Scheduler {
 	 * @private
 	 */
 	async _goToSleep(frameId) {
-		const frameState = new BigInt64Array(this.sharedBuffers.frameStateSAB)
+		const frameState = this.frameState
 		const idleOffset = FRAME_STATE_IDLE_THREADS_OFFSET
 		const generationOffset = FRAME_STATE_SLEEP_GENERATION_OFFSET
 
@@ -682,7 +1055,7 @@ export class Scheduler {
 	 * @private
 	 */
 	_wakeIdleThreads(count = Infinity) {
-		const frameState = new BigInt64Array(this.sharedBuffers.frameStateSAB)
+		const frameState = this.frameState
 		const idleOffset = FRAME_STATE_IDLE_THREADS_OFFSET
 		const generationOffset = FRAME_STATE_SLEEP_GENERATION_OFFSET
 
@@ -704,71 +1077,53 @@ export class Scheduler {
 	 * @private
 	 */
 	_executeJob(jobId, threadId, frameId) {
-		const jobsView = new Int32Array(this.sharedBuffers.jobsSAB)
+		const jobsView = this.jobsView
 		const jobOffset = jobId * JOB_STRIDE_IN_U32
 
-		const systemId = jobsView[jobOffset + JOB_SYSTEM_ID_OFFSET]
+		const taskId = jobsView[jobOffset + JOB_TASK_ID_OFFSET]
 		const jobPayload = jobsView[jobOffset + JOB_PAYLOAD_OFFSET]
 
 		const startTime = performance.now()
-		const jobType = jobPayload >> 24;
+		const jobType = jobPayload >> 24
+		const task = taskRegistry.getTask(taskId)
 
 		try {
-			const job = this.jobs[jobId]
-			const system = job.system
+			if (!task) {
+				console.error(`[Scheduler] No task found for ID ${taskId} during job execution.`)
+			} else if (jobType === JOB_TYPE.MAIN) {
+				task.function(this.perFrameContext)
+			} else if (jobType === JOB_TYPE.KERNEL) {
+				const oldFrameContext = self.frameContext
+				self.frameContext = this.perFrameContext // Make it global for the kernel
 
-			if (!system) {
-				const systemName = this.systemManager.getSystemNameById(systemId)
-				console.error(
-					`[Scheduler] Could not find system instance for "${systemName}" (ID: ${systemId}) during job execution.`,
-				)
-			} else {
-				const payload = jobPayload & 0x00ffffff;
-				switch (jobType) {
-					case JOB_TYPE.UPDATE:
-						system.update(this.perFrameContext)
-						break
-					case JOB_TYPE.KERNEL: {
-						const oldFrameContext = self.frameContext
-						self.frameContext = this.perFrameContext // Make it global for the kernel
-
-						const kernelId = jobsView[jobOffset + JOB_KERNEL_ID_OFFSET]
-						const kernelFn = kernelRegistry.idToKernel.get(kernelId)
-						if (!kernelFn) {
-							console.error(`[Scheduler] Main thread could not find kernel function for ID ${kernelId}`)
-							break
-						}
-
-						// Fast path: Look up pre-compiled context from the SystemManager's cache.
-						const systemContext = this.systemManager.allSystemContexts[systemId]?.[kernelId] || {} // Reset pool for each job.
-						self.kernel.resetJobState()
-						kernelFn(payload, systemContext, this.mainThreadKernelContext)
-						self.frameContext = oldFrameContext // Restore global context
-						break
-					}
-					case JOB_TYPE.PROCESS:
-						system.process(this.perFrameContext)
-						break
+				const kernelId = jobsView[jobOffset + JOB_KERNEL_ID_OFFSET]
+				const kernelFn = kernelRegistry.idToKernel.get(kernelId)
+				if (!kernelFn) {
+					console.error(`[Scheduler] Main thread could not find kernel function for ID ${kernelId}`)
+				} else {
+					// Flat per-task context (a task is 1:1 with its kernel).
+					const context = this.systemManager.taskContexts[taskId] || {}
+					kernelFn(jobPayload & 0x00ffffff, context, this.mainThreadKernelContext)
 				}
+				self.frameContext = oldFrameContext // Restore global context
 			}
 		} catch (error) {
-			const systemName = this.systemManager.getSystemNameById(systemId)
-			console.error(`[Scheduler] Error executing job for system "${systemName}" (ID: ${systemId}):`, error)
+			console.error(`[Scheduler] Error executing job for task "${task ? task.name : taskId}" (ID: ${taskId}):`, error)
 		}
 
 		const endTime = performance.now()
 		const duration = endTime - startTime
-		if (jobType === JOB_TYPE.KERNEL) {
-			this.systemManager.recordSystemTiming(systemId, 'total_only', duration)
-		} else {
-			this.systemManager.recordSystemTiming(systemId, jobType, duration)
-		}
+		this.systemManager.recordSystemTiming(
+			task ? task.name : taskId,
+			jobType === JOB_TYPE.KERNEL ? 'kernel' : 'main',
+			duration,
+		)
 
 		// After "execution", process the job's dependents.
 		this._processDependents(jobId, threadId, frameId)
 
 		// Finally, increment the global completed jobs counter.
-		const frameState = new BigInt64Array(this.sharedBuffers.frameStateSAB)
+		const frameState = this.frameState
 		const newCompletedJobs = Atomics.add(frameState, FRAME_STATE_COMPLETED_JOBS_OFFSET, 1n) + 1n
 		const totalJobs = Atomics.load(frameState, FRAME_STATE_TOTAL_JOBS_OFFSET)
 
@@ -789,8 +1144,8 @@ export class Scheduler {
 	 * @private
 	 */
 	_processDependents(completedJobId, currentThreadId, frameId) {
-		const jobsView = new Int32Array(this.sharedBuffers.jobsSAB)
-		const dependentsView = new Uint32Array(this.sharedBuffers.dependentsSAB) // This is fine
+		const jobsView = this.jobsView
+		const dependentsView = this.dependentsView
 
 		const jobOffset = completedJobId * JOB_STRIDE_IN_U32
 		const depListStart = jobsView[jobOffset + JOB_DEP_LIST_START_OFFSET]
@@ -817,7 +1172,7 @@ export class Scheduler {
 					// This is an MTO job. Push it to the private inbox.
 					unlockedMTOJobs.push(dependentJobId)
 				} else {
-					// This is an ANY_WORKER job. The main thread must distribute it.
+					// This is an ANY_THREAD job. The main thread must distribute it.
 					unlockedAnyJobs.push(dependentJobId)
 				}
 			}
@@ -846,7 +1201,9 @@ export class Scheduler {
 		// Get a node from the pre-allocated pool.
 		const newNodeIndex = this.dependencyNodeCounter++
 		if (newNodeIndex >= MAX_DEPENDENTS) {
-			throw new Error(`[Scheduler] Exceeded MAX_DEPENDENTS during graph build.`)
+			this.dependencyNodeCounter-- // Reclaim the slot we didn't use
+			console.warn(`[Scheduler] Exceeded MAX_DEPENDENTS during graph build. Dropping dependency.`)
+			return
 		}
 		const newNode = this.dependencyNodePool[newNodeIndex]
 		newNode.dependentId = dependentJob.id
@@ -862,246 +1219,6 @@ export class Scheduler {
 		prereqJob.dependentsCount++
 		dependentJob.dependencyCounter++
 	}
-	/**
-	 * Wires up explicit `runsAfter` control-flow dependencies between systems.
-	 * This creates a "fan-out/fan-in" barrier between two systems.
-	 * Makes every job of the current system dependent on every job of the prerequisite system
-	 * @param {import('./System.js').System[]} systems - The systems being executed.
-	 * @private
-	 */
-	_resolveControlFlowDependencies(systems) {
-		for (const dependentSystem of systems) {
-			const dependentSystemName = dependentSystem.constructor.name
-			const dependentSystemId = this.systemManager.getSystemId(dependentSystemName)
-			const metadata = this.systemManager.systemMetadataCache.get(dependentSystemId)
-
-			if (!metadata || metadata.runsAfter.length === 0) {
-				continue
-			}
-
-			const dependentJobIds = this.systemToJobIds.get(dependentSystemId)
-			if (!dependentJobIds || dependentJobIds.length === 0) {
-				continue // This system produced no jobs to be dependent.
-			}
-
-			for (const prereqSystemId of metadata.runsAfter) {
-				const prereqJobIds = this.systemToJobIds.get(prereqSystemId)
-
-				if (!prereqJobIds || prereqJobIds.length === 0) {
-					// This is not necessarily an error; the prerequisite system might not
-					// be part of the current execution group or might not have produced any jobs.
-					continue
-				}
-
-				// Make every job in the dependent system depend on every job in the prerequisite system.
-				for (const prereqJobId of prereqJobIds) {
-					for (const dependentJobId of dependentJobIds) {
-						// This check is a micro-optimization. If the dependency already exists
-						// (e.g., from data-flow analysis), don't add it again.
-						// For control flow, we can skip this check as it's the first pass.
-						// But for data flow, it's important.
-						this._addDependency(this.jobs[prereqJobId], this.jobs[dependentJobId])
-					}
-				}
-			}
-		}
-	}
-
-	/**
-	 * Wires up the dependencies for systems that use the local phased contract
-	 * (`update` -> `schedule` -> `process`).
-	 * @private
-	 */
-	_resolveLocalPhaseDependencies() {
-		for (const jobIds of this.systemToJobIds.values()) {
-			// A system might not be "phased", so we check.
-			if (jobIds.length < 2) {
-				continue
-			}
-
-			const updateJobs = []
-			const kernelJobs = []
-			const processJobs = []
-
-			// Categorize jobs by type for this system
-			for (const jobId of jobIds) {
-				const job = this.jobs[jobId]
-				if (job.type === JOB_TYPE.UPDATE) {
-					updateJobs.push(job)
-				} else if (job.type === JOB_TYPE.KERNEL) {
-					kernelJobs.push(job)
-				} else if (job.type === JOB_TYPE.PROCESS) {
-					processJobs.push(job)
-				}
-			}
-
-			// A system can only have one UPDATE and one PROCESS job.
-			const updateJob = updateJobs[0]
-			const processJob = processJobs[0]
-
-			// Create `update` -> `kernel` dependencies. All kernels must wait for the update phase.
-			if (updateJob && kernelJobs.length > 0) {
-				for (const kernelJob of kernelJobs) {
-					this._addDependency(updateJob, kernelJob)
-				}
-			}
-
-			// The `process` job is a finalizer and must run after all other jobs for the system.
-			if (processJob && updateJob) {
-				this._addDependency(updateJob, processJob)
-			}
-			// Create `kernel` -> `process` dependencies
-			if (processJob && kernelJobs.length > 0) {
-				for (const kernelJob of kernelJobs) {
-					this._addDependency(kernelJob, processJob)
-				}
-			}
-		}
-	}
-
-	/**
-	 * Wires up data-flow dependencies based on component `reads` and `writes`.
-	 * This uses a linear scan over the jobs, tracking the last jobs to read or write
-	 * each component type. It implements the special rule to avoid serializing
-	 * parallel jobs from the same system.
-	 * @private
-	 */
-	_resolveDataFlowDependencies() {
-		const lastWriter = new Int32Array(MAX_COMPONENTS).fill(-1)
-		const lastReaders = Array.from({ length: MAX_COMPONENTS }, () => []) //!
-
-		for (let i = 0; i < this.jobCounter; i++) {
-			const job = this.jobs[i]
-			const { reads, writes } = job
-
-			// --- 1. Resolve Write Dependencies (WAW & RAW) ---
-			// A job that writes to a component must run after any previous job that
-			// reads from or writes to that same component.
-			for (const typeId of writes) {
-				// Check for Write-After-Write (WAW) conflict.
-				if (lastWriter[typeId] !== -1) {
-					const prereqJob = this.jobs[lastWriter[typeId]]
-					// The special rule: do not create dependencies between parallel jobs of the same system.
-					if (
-						!(job.type === JOB_TYPE.KERNEL && prereqJob.type === JOB_TYPE.KERNEL && job.systemId === prereqJob.systemId)
-					) {
-						this._addDependency(prereqJob, job)
-					}
-				}
-
-				// Check for Read-After-Write (RAW) conflicts.
-				if (lastReaders[typeId].length > 0) {
-					for (const readerJobId of lastReaders[typeId]) {
-						const prereqJob = this.jobs[readerJobId]
-						if (
-							!(
-								job.type === JOB_TYPE.KERNEL &&
-								prereqJob.type === JOB_TYPE.KERNEL &&
-								job.systemId === prereqJob.systemId
-							)
-						) {
-							this._addDependency(prereqJob, job)
-						}
-					}
-				}
-
-				// This writer is now the latest access, invalidating previous readers for this component.
-				lastReaders[typeId].length = 0
-				lastWriter[typeId] = job.id
-			}
-
-			// --- 2. Resolve Read Dependencies (WAR) ---
-			// A job that reads from a component must run after any previous job
-			// that writes to that same component.
-			for (const typeId of reads) {
-				// Check for Write-After-Read (WAR) conflict.
-				if (lastWriter[typeId] !== -1) {
-					const prereqJob = this.jobs[lastWriter[typeId]]
-					if (
-						!(job.type === JOB_TYPE.KERNEL && prereqJob.type === JOB_TYPE.KERNEL && job.systemId === prereqJob.systemId)
-					) {
-						this._addDependency(prereqJob, job)
-					}
-				}
-				// Add this job to the list of readers for this component.
-				lastReaders[typeId].push(job.id)
-			}
-		}
-	}
-
-	/**
-	 * Detects circular dependencies in the job graph and throws an error if found.
-	 * This uses Kahn's algorithm (topological sort approach).
-	 * @private
-	 */
-	_detectAndThrowOnCycles() {
-		const inDegree = this.jobs.slice(0, this.jobCounter).map(job => job.dependencyCounter)
-		const queue = []
-
-		// Initialize the queue with all jobs that have no prerequisites.
-		for (let i = 0; i < this.jobCounter; i++) {
-			if (inDegree[i] === 0) {
-				queue.push(i)
-			}
-		}
-
-		let visitedCount = 0
-		while (queue.length > 0) {
-			const jobId = queue.shift()
-			visitedCount++
-
-			const job = this.jobs[jobId]
-			// Traverse the linked list of dependents.
-			let currentNodeIndex = job.dependentsHead
-			while (currentNodeIndex !== -1) {
-				const node = this.dependencyNodePool[currentNodeIndex]
-				const dependentId = node.dependentId
-				inDegree[dependentId]--
-				if (inDegree[dependentId] === 0) {
-					queue.push(dependentId)
-				}
-				currentNodeIndex = node.next
-			}
-		}
-
-		if (visitedCount < this.jobCounter) {
-			// A cycle exists. Find and report it.
-			const cycle = this._findCyclePath(inDegree)
-			throw new Error(
-				`[Scheduler] Circular dependency detected! The following systems form a cycle: ${cycle.join(' -> ')}`,
-			)
-		}
-	}
-
-	/**
-	 * Helper to find one of the cycles in the graph for error reporting.
-	 * @param {number[]} inDegree - The remaining in-degrees after the failed topo-sort.
-	 * @returns {string[]} A list of system names forming the cycle.
-	 * @private
-	 */
-	_findCyclePath(inDegree) {
-		const path = []
-		const visited = new Set()
-		let currentJobId = inDegree.findIndex(d => d > 0)
-
-		while (currentJobId !== -1 && !visited.has(currentJobId)) {
-			visited.add(currentJobId)
-			// Look up the system name from its ID for the error message.
-			const systemName = this.systemManager.getSystemNameById(this.jobs[currentJobId].systemId)
-			path.push(systemName)
-			// Find a dependent that is also part of the cycle.
-			let foundDependent = -1
-			let currentNodeIndex = this.jobs[currentJobId].dependentsHead
-			while (currentNodeIndex !== -1) {
-				const depId = this.dependencyNodePool[currentNodeIndex].dependentId
-				if (inDegree[depId] > 0) foundDependent = depId
-				currentNodeIndex = this.dependencyNodePool[currentNodeIndex].next
-			}
-			currentJobId = foundDependent
-		}
-		if (currentJobId !== -1) path.push(this.jobs[currentJobId].systemName) // Close the loop
-		return [...new Set(path)] // Deduplicate system names for clarity
-	}
 
 	/**
 	 * (DEBUG) Retrieves human-readable information about a specific job from the SAB.
@@ -1115,20 +1232,20 @@ export class Scheduler {
 			return null // Invalid job ID
 		}
 
-		const jobsView = new Int32Array(this.sharedBuffers.jobsSAB)
+		const jobsView = this.jobsView
 		const jobOffset = jobId * JOB_STRIDE_IN_U32
 
 		// Read the raw data back from the SAB.
-		const systemId = jobsView[jobOffset + JOB_SYSTEM_ID_OFFSET]
+		const taskId = jobsView[jobOffset + JOB_TASK_ID_OFFSET]
 		const jobPayload = jobsView[jobOffset + JOB_PAYLOAD_OFFSET]
 
 		// Unpack the data into a human-readable format.
-		const systemName = this.systemManager.getSystemNameById(systemId)
+		const task = taskRegistry.getTask(taskId)
 		const jobTypeNum = jobPayload >> 24
 		const payload = jobPayload & 0x00ffffff
 
-		const jobTypeName = jobTypeNum === JOB_TYPE.KERNEL ? 'kernel' : JOB_TYPE_TO_METHOD_NAME[jobTypeNum] || 'unknown'
-		const info = { jobId, systemName, jobType: jobTypeName }
+		const jobTypeName = jobTypeNum === JOB_TYPE.KERNEL ? 'kernel' : 'main'
+		const info = { jobId, taskName: task ? task.name : taskId, jobType: jobTypeName }
 		if (jobTypeNum === JOB_TYPE.KERNEL) info.payload = payload
 		return info
 	}

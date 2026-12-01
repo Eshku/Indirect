@@ -1,5 +1,5 @@
-//! not used, but could be at some point as single indirection layer thing.
-//! forgor it even exist tbh, been a while
+// not used, but could be at some point as single indirection layer thing.
+// forgor it even exist tbh, been a while
 
 /**
  * table for managing the lifecycle of complex JavaScript objects.

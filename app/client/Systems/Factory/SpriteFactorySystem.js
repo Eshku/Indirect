@@ -1,6 +1,15 @@
 const { engine } = await import(`@client/Engine.js`)
 const { ecs, assetManager } = engine.getManagers()
 
+import {
+	getQuery,
+	getDirty,
+	getComponentData,
+	createScratchBuffer,
+	markEntityDirty,
+	markComponentDirty,
+} from '@core/systemAPI.js'
+
 const { stringInterningTable } = await import(`@indirect/StringInterningTable.js`)
 
 const { spriteDescriptor, viewable } = ecs.getComponentIDs()
@@ -13,30 +22,33 @@ const UNINITIALIZED_REF = 0
  * create the sprite in the AssetManager and link it via the `Viewable` component.
  * It does not add the sprite to the scene.
  */
-export class SpriteFactorySystem {
-	init() {
-		this.initializationQuery = this.getQuery({
-			with: [spriteDescriptor, viewable],
-			// React when `spriteDescriptor` is marked dirty. This happens automatically
-			// on entity creation because it's a trackable component.
-			modified: [spriteDescriptor],
-		})
 
-		this.stringStorage = stringInterningTable.storage
-		this.scratchBuffer = this.createScratchBuffer()
-	}
+let initializationQuery = getQuery({
+	with: [spriteDescriptor, viewable],
+	// React when `spriteDescriptor` is marked dirty. This happens automatically
+	// on entity creation because it's a trackable component.
+	modified: [spriteDescriptor],
+})
+let stringStorage = stringInterningTable.storage
+let scratchBuffer = createScratchBuffer()
 
-	update() {
+ecs.registerTask({
+	name: 'SpriteFactory',
+	frequency: 'pre-render',
+	type: 'main_thread',
+	reads: [spriteDescriptor],
+	writes: [viewable],
+	function: () => {
 		// Broad-phase: Get all chunks where `spriteDescriptor` was modified.
-		const changedChunkIds = this.initializationQuery.getChunks()
+		const changedChunkIds = initializationQuery.getChunks()
 
 		for (let i = 0; i < changedChunkIds.length; i++) {
 			const chunkId = changedChunkIds[i]
 			// Narrow-phase: Get the specific indices of entities whose `spriteDescriptor` was marked dirty.
-			const dirtyCount = this.getDirty(chunkId, spriteDescriptor, this.scratchBuffer)
+			const dirtyCount = getDirty(chunkId, spriteDescriptor, scratchBuffer)
 
-			const descriptorArrays = this.getComponentData(chunkId, spriteDescriptor)
-			const viewableArrays = this.getComponentData(chunkId, viewable)
+			const descriptorArrays = getComponentData(chunkId, spriteDescriptor)
+			const viewableArrays = getComponentData(chunkId, viewable)
 
 			let wasChunkModified = false
 
@@ -46,13 +58,13 @@ export class SpriteFactorySystem {
 
 			// Iterate only over the entities that were actually marked as dirty.
 			for (let j = 0; j < dirtyCount; j++) {
-				const indexInChunk = this.scratchBuffer[j]
+				const indexInChunk = scratchBuffer[j]
 
 				// Only act if the sprite hasn't been created yet. This prevents re-creating
 				// a sprite if the component is marked dirty for another reason, and ensures
 				// we only act once.
 				if (viewableArrays.spriteRef[indexInChunk] === UNINITIALIZED_REF) {
-					const assetName = this.stringStorage[descriptorArrays.assetName[indexInChunk]]
+					const assetName = stringStorage[descriptorArrays.assetName[indexInChunk]]
 
 					// Synchronously get a sprite reference from the asset manager.
 					const newSpriteRef = assetManager.acquireSpriteRefSync(assetName, { anchor: { x: 0.5, y: 0.5 } })
@@ -62,17 +74,15 @@ export class SpriteFactorySystem {
 					// Mark this specific entity's `viewable` component as dirty again.
 					// This is crucial for downstream systems like LayerFactorySystem to react
 					// to the fact that a sprite has just been assigned.
-					this.markEntityDirty(chunkId, indexInChunk, viewable)
+					markEntityDirty(chunkId, indexInChunk, viewable)
 					wasChunkModified = true
 				}
 			}
 			// If we modified any `viewable` components in this chunk, we must perform a
 			// broad-phase mark so that other reactive systems see the change.
 			if (wasChunkModified) {
-				this.markComponentDirty(chunkId, viewable)
+				markComponentDirty(chunkId, viewable)
 			}
 		}
-	}
-
-	destroy() {}
-}
+	},
+})

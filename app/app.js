@@ -20,7 +20,9 @@ const {
 	initKernelAPI,
 } = require('./electron/API')
 
-const { initAppConfig } = require('./appConfig')
+const { registerSchemes, registerFileProtocols } = require('./electron/protocol')
+
+const { initElectronConfig } = require('./electronConfig')
 
 initUserDataDirectory()
 
@@ -35,7 +37,10 @@ initSystemAPI(ipcMain, __dirname)
 initManagerAPI(ipcMain, __dirname)
 initKernelAPI(ipcMain, __dirname)
 
-initAppConfig()
+initElectronConfig()
+
+// Register custom schemes before app is ready (required by Electron).
+registerSchemes()
 
 let mainWindow
 
@@ -59,18 +64,12 @@ function createMainWindow() {
 		autoHideMenuBar: true,
 		show: false,
 	})
-	
-	//! v41.x.x electron messes up full screen on windows.
 
-	mainWindow.loadFile(path.join(__dirname, 'client', 'index.html'))
+	mainWindow.loadURL('app://client/index.html')
 
 	mainWindow.once('ready-to-show', () => {
 		mainWindow.show()
 		mainWindow.setResizable(false)
-
-		/* 		if (process.env.NODE_ENV === 'development') { */
-		mainWindow.webContents.openDevTools()
-		/* } */
 
 		// Setup IPC handlers that require mainWindow
 		initDevTools(ipcMain, mainWindow)
@@ -78,14 +77,20 @@ function createMainWindow() {
 }
 
 app.whenReady().then(() => {
-	// Enable SharedArrayBuffer support.
-	// It must be done before the window is created.
+	registerFileProtocols()
+
+	// Enable SharedArrayBuffer support via cross-origin isolation.
+	// The app:// protocol is registered as secure/standard, so COOP/COEP headers
+	// set here now apply to renderer responses (unlike file:// where they were ignored).
 	session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
 		callback({
 			responseHeaders: {
 				...details.responseHeaders,
 				'Cross-Origin-Opener-Policy': 'same-origin',
 				'Cross-Origin-Embedder-Policy': 'require-corp',
+				'Cache-Control': 'no-cache, no-store, must-revalidate',
+				Pragma: 'no-cache',
+				Expires: '0',
 			},
 		})
 	})

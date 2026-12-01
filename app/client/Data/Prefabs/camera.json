@@ -1,0 +1,7 @@
+{
+	"components": {
+		"position": { "x": 0, "y": 0 },
+		"zoom": { "value": 1.0 },
+		"cameraTag": {}
+	}
+}

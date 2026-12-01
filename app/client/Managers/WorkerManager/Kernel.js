@@ -26,7 +26,7 @@ export class Kernel {
 	}
 
 	// --- Stateless API for Kernels ---
-	// This mirrors the API provided to systems by `systemExtends.js`.
+	// This mirrors the API provided to task functions by `systemAPI.js`.
 
 	/**
 	 * Retrieves the component data for a specific chunk and component type.
@@ -107,9 +107,7 @@ export class Kernel {
 		return this.tempMask
 	}
 
-
-
-	//! MOVED FROM CHUNKVIEW, might need to update.
+	//! MOVED FROM CHUNKVIEW, might need an update.
 	/**
 	 * Signals to the engine that a component type has been modified within this chunk.
 	 * This updates the chunk's "high-water mark" for the component, which allows
@@ -118,31 +116,30 @@ export class Kernel {
 	 * This is the single, unified method for marking data as dirty for broad-phase culling.
 	 * It is safe to call from both the main thread and worker threads.
 	 * @param {number} typeId The component type ID to mark.
-	 * @param {number} tick The current game tick.
+	 * @param {number} version The current game version.
 	 */
-	markDirty(typeId, tick) {
-		const archetypeDirtyTicks = this.entityStore.chunkArchetypeDirtyTicks[this.chunkId]
-		const indexInArchetype = this._componentIndexMap.get(typeId)
+	markDirty(chunkId, typeId, version) {
+		const archetypeId = this.entityStore.chunkArchetypeIds[chunkId]
+		// An archetypeId of 0 is valid (for an empty archetype), but a chunk with it should have no components.
+		// A chunkId of 0 is the NULL_CHUNK_ID.
+		if (archetypeId === undefined) return
 
-		// If indexInArchetype is undefined, it means the component is not part of this chunk's archetype.
-		if (indexInArchetype === undefined) return
+		const indexInArchetype = this.entityStore.archetypeComponentIndexMapData[archetypeId * MAX_COMPONENTS + typeId]
 
-		let oldValue = Atomics.load(archetypeDirtyTicks, indexInArchetype)
+		// 0xffff is the sentinel for "not present".
+		if (indexInArchetype === 0xffff) return
+
+		const archetypeDirtyVersions = this.entityStore.chunkArchetypeDirtyVersions[chunkId]
+		if (!archetypeDirtyVersions) return // This can happen if chunk was just created/recycled.
+
+		let oldValue = Atomics.load(archetypeDirtyVersions, indexInArchetype)
 		// This is a standard lock-free pattern to "set if greater".
-		while (tick > oldValue) {
-			const result = Atomics.compareExchange(archetypeDirtyTicks, indexInArchetype, oldValue, tick)
+		while (version > oldValue) {
+			const result = Atomics.compareExchange(archetypeDirtyVersions, indexInArchetype, oldValue, version)
 			// If the exchange was successful (we won the race), we're done.
 			if (result === oldValue) break
 			// If it failed, another thread set a new value. We loop and try again with the new value.
 			oldValue = result
 		}
-	}
-
-	/**
-	 * Resets any per-job state within the API.
-	 * Must be called by the execution context before processing a new job.
-	 */
-	resetJobState() {
-		// This method is now effectively a no-op as there is no per-job state to reset.
 	}
 }

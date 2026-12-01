@@ -8,36 +8,32 @@ const { describe, it, expect } = await import(`@client/Managers/TestManager/Test
 import { DIRTY_HISTORY_LENGTH } from '@managers/ComponentManager/ComponentSchema.js'
 
 /**
- * A system dedicated to testing the functionality of the SchemaParser and data layer.
+ * A test system dedicated to testing the functionality of the SchemaParser and data layer.
  * It runs a suite of self-contained tests for each schema type during its `init` phase.
  */
-export class SchemaTestSystem {
-	constructor() {
-		this.testConfig = {
-			primitiveTypes: true,
-			internedStrings: true,
-			enums: true,
-			enumConstants: true,
-			bitmasks: true,
-			bitmaskConstants: true,
-			flatArrayPrimitives: true,
-			flatArrayEnums: true,
-			flatArrayStrings: true,
-			flatArrayPartial: true,
-			flatArrayEntities: true,
-			componentRef: true,
-			rpn: true,
-			
-		}
-	}
 
-	async init() {
-		// Get component IDs after they have been registered.
-		// This test system needs direct access to the entityMaskManager for one of its tests.
-		this.entityMaskManager = ecs.entityMaskManager 
+// Test toggles (formerly `this.testConfig`).
+const testConfig = {
+	primitiveTypes: true,
+	internedStrings: true,
+	enums: true,
+	enumConstants: true,
+	bitmasks: true,
+	bitmaskConstants: true,
+	flatArrayPrimitives: true,
+	flatArrayEnums: true,
+	flatArrayStrings: true,
+	flatArrayPartial: true,
+	flatArrayEntities: true,
+	componentRef: true,
+	rpn: true,
 
-		describe('Component Schema System', () => {
-			if (this.testConfig.primitiveTypes) {
+}
+
+
+function runSchemaTests() {
+	describe('Component Schema System', () => {
+			if (testConfig.primitiveTypes) {
 				it('should correctly store and retrieve all primitive types', () => {
 					const initialData = {
 						f64: 1.23456789,
@@ -72,7 +68,7 @@ export class SchemaTestSystem {
 				})
 			}
 
-			if (this.testConfig.internedStrings) {
+			if (testConfig.internedStrings) {
 				it('should correctly store and retrieve interned strings', () => {
 					const initialData = { value: 'hello_world' }
 					const entityId = ECS.createEntity({ StringComponent: initialData })
@@ -85,7 +81,7 @@ export class SchemaTestSystem {
 				})
 			}
 
-			if (this.testConfig.enums) {
+			if (testConfig.enums) {
 				it('should correctly store and retrieve enum values', () => {
 					const stateConstants = ecs.getConstantsForProperty('EnumComponent', 'state')
 					const initialData = { state: stateConstants.JUMPING } // Use numeric value
@@ -100,7 +96,7 @@ export class SchemaTestSystem {
 				})
 			}
 
-			if (this.testConfig.enumConstants) {
+			if (testConfig.enumConstants) {
 				it('should correctly retrieve enum constants via the ComponentManager', () => {
 					const stateConstants = ecs.getConstantsForProperty('EnumComponent', 'state')
 					expect(stateConstants).toBeDefined()
@@ -108,7 +104,7 @@ export class SchemaTestSystem {
 				})
 			}
 
-			if (this.testConfig.bitmasks) {
+			if (testConfig.bitmasks) {
 				it('should correctly store and retrieve bitmask values', () => {
 					const flagConstants = ecs.getConstantsForProperty('BitmaskComponent', 'flags')
 					const initialData = { flags: flagConstants.FLAG_A | flagConstants.FLAG_C } // Use numeric value
@@ -124,7 +120,7 @@ export class SchemaTestSystem {
 				})
 			}
 
-			if (this.testConfig.bitmaskConstants) {
+			if (testConfig.bitmaskConstants) {
 				it('should correctly retrieve bitmask constants via the ComponentManager', () => {
 					const flagConstants = ecs.getConstantsForProperty('BitmaskComponent', 'flags')
 					expect(flagConstants).toBeDefined()
@@ -132,7 +128,7 @@ export class SchemaTestSystem {
 				})
 			}
 
-			if (this.testConfig.flatArrayPrimitives) {
+			if (testConfig.flatArrayPrimitives) {
 				it('should correctly store and retrieve a flat array of primitives', () => {
 					const initialData = {
 						primitiveArray: [10, -20, 30],
@@ -150,7 +146,7 @@ export class SchemaTestSystem {
 				})
 			}
 
-			if (this.testConfig.flatArrayEnums) {
+			if (testConfig.flatArrayEnums) {
 				it('should correctly store and retrieve a flat array of enums', () => {
 					const enumArrayConstants = ecs.getConstantsForProperty('FlatArrayComponent', 'enumArray')
 					const initialData = {
@@ -168,7 +164,7 @@ export class SchemaTestSystem {
 				})
 			}
 
-			if (this.testConfig.flatArrayStrings) {
+			if (testConfig.flatArrayStrings) {
 				it('should correctly store and retrieve a flat array of strings', () => {
 					const initialData = {
 						stringArray: ['first', 'second', 'third'],
@@ -184,7 +180,7 @@ export class SchemaTestSystem {
 				})
 			}
 
-			if (this.testConfig.flatArrayPartial) {
+			if (testConfig.flatArrayPartial) {
 				it('should correctly handle empty and partial flat arrays', () => {
 					const initialData = {
 						primitiveArray: [5],
@@ -202,7 +198,7 @@ export class SchemaTestSystem {
 				})
 			}
 
-			if (this.testConfig.flatArrayEntities) {
+			if (testConfig.flatArrayEntities) {
 				it('should correctly store and retrieve a flat array of entity references', () => {
 					const e1 = ECS.createEntity()
 					const e2 = ECS.createEntity()
@@ -221,7 +217,7 @@ export class SchemaTestSystem {
 				})
 			}
 
-			if (this.testConfig.componentRef) {
+			if (testConfig.componentRef) {
 				it('should correctly store and retrieve component references', () => {
 					// This test assumes a `ComponentRefComponent` with `{ ref: { type: 'component' } }` is defined.
 					const initialData = { ref: 'position' } // Use string name
@@ -240,7 +236,7 @@ export class SchemaTestSystem {
 				})
 			}
 
-			if (this.testConfig.rpn) {
+			if (testConfig.rpn) {
 				it('should correctly process and store an RPN formula', () => {
 					const initialData = {
 						formulas: ['10 * BASE + 5'],
@@ -272,13 +268,56 @@ export class SchemaTestSystem {
 
 		})
 
+		describe('Dynamic Component Registration', () => {
+			it('should register a component dynamically via ecs.registerComponent', () => {
+				ecs.registerComponent('dynamicHealth', {
+					current: { type: 'f32', default: 100 },
+					max: { type: 'f32', default: 100 },
+				})
+				const ids = ecs.getComponentIDs()
+				expect(ids.dynamicHealth).toBeDefined()
+				expect(typeof ids.dynamicHealth).toBe('number')
+			})
+
+			it('should treat component names case-insensitively', () => {
+				const ids1 = ecs.getComponentIDs()
+				const firstId = ids1.dynamicHealth
+				// Re-registering with different case is a no-op; same type ID must be kept.
+				ecs.registerComponent('DynamicHealth', {
+					current: { type: 'f32', default: 100 },
+					max: { type: 'f32', default: 100 },
+				})
+				const ids2 = ecs.getComponentIDs()
+				expect(ids2.dynamicHealth).toBe(firstId)
+				expect(ids2.dynamichealth).toBeUndefined()
+			})
+
+			it('should bulk-register multiple components via ecs.registerComponents', () => {
+				ecs.registerComponents([
+					{ name: 'dynamicShield', schema: { value: { type: 'f32', default: 50 } } },
+					{ name: 'dynamicMana', schema: { current: { type: 'f32', default: 100 } } },
+				])
+				const ids = ecs.getComponentIDs()
+				expect(ids.dynamicShield).toBeDefined()
+				expect(ids.dynamicMana).toBeDefined()
+			})
+
+			it('should create and retrieve an entity with a dynamically registered component', () => {
+				const entityId = ecs.createEntity({ dynamicHealth: { current: 42, max: 100 } })
+				const data = ecs.getComponent(entityId, 'dynamicHealth')
+				expect(data.current).toBe(42)
+				expect(data.max).toBe(100)
+				ecs.destroyEntity(entityId)
+			})
+		})
+
 		// Run all the defined tests.
 		testManager.runAllTests()
-	}
-
-	destroy() {
-		// On HMR, clear the previously registered tests from the TestManager
-		// to prevent duplicate test execution.
-		testManager.clear()
-	}
 }
+
+ecs.registerTask({
+	name: 'SchemaTest',
+	frequency: 'init',
+	type: 'main_thread',
+	function: runSchemaTests,
+})

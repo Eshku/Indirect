@@ -1,51 +1,54 @@
 const { engine } = await import(`@client/Engine.js`)
 const { ecs } = engine.getManagers()
 
+import {
+	getQuery,
+	getComponentData,
+	getMaskId,
+	createScratchBuffer,
+	getIndicesFromMask,
+} from '@core/systemAPI.js'
+
 const { position, velocity } = ecs.getComponentIDs()
 const { lifecycleState } = ecs.getComponentIDs()
 
-const LIFECYCLE = ecs.getConstantsForProperty(lifecycleState, 'state')
 /**
- * A final-pass physics system that integrates velocity into position.
- * This system should run after all other systems that can modify an entity's velocity
- * (e.g., MovementSystem, GravitySystem, JumpSystem) but before CollisionSystem.
- * This ensures final position is based on fully calculated velocity for frame.
+ * A final-pass physics task that integrates velocity into position. Runs after all
+ * systems that modify velocity (Movement, EnemyAI, ...) but before collision, so the
+ * final position reflects the fully-calculated velocity for the frame.
  */
-export class ApplyVelocity {
-	static dependencies = {
-		update: {
-			reads: [velocity],
-			writes: [position],
-		},
-	}
 
-	init() {
-		this.query = this.getQuery({
-			with: [position, velocity, lifecycleState],
-		})
-		this.isActiveMaskId = this.getMaskId('isActive')
-		this.scratchBuffer = this.createScratchBuffer()
-	}
 
-	update({ deltaTime }) {
-		// This is a high-volatility system. We assume most entities are moving.
-		// We do not use a reactive query and we do not mark any data as dirty.
-		// The corresponding reader system (SyncTransforms) will also be non-reactive.
-		const chunkIds = this.query.getChunks()
+
+const query = getQuery({
+	with: [position, velocity, lifecycleState],
+})
+let isActiveMaskId = getMaskId('isActive')
+let scratchBuffer = createScratchBuffer()
+
+ecs.registerTask({
+	name: 'ApplyVelocity',
+	frequency: 'logic',
+	type: 'main_thread',
+	function: ({ deltaTime }) => {
+		// High-volatility: assumes most entities are moving. No reactive query, no
+		// dirty marking. SyncTransforms (visuals) also non-reactive.
+		const chunkIds = query.getChunks()
 		for (let i = 0; i < chunkIds.length; i++) {
 			const chunkId = chunkIds[i]
-			const posArrays = this.getComponentData(chunkId, position)
-			const velArrays = this.getComponentData(chunkId, velocity)
+			const posArrays = getComponentData(chunkId, position)
+			const velArrays = getComponentData(chunkId, velocity)
 
-			const activeCount = this.getIndicesFromMask(this.isActiveMaskId, chunkId, this.scratchBuffer)
+			const activeCount = getIndicesFromMask(isActiveMaskId, chunkId, scratchBuffer)
 			for (let j = 0; j < activeCount; j++) {
-				const indexInChunk = this.scratchBuffer[j]
+				const indexInChunk = scratchBuffer[j]
 
 				posArrays.x[indexInChunk] += velArrays.x[indexInChunk] * deltaTime
 				posArrays.y[indexInChunk] += velArrays.y[indexInChunk] * deltaTime
 			}
 		}
-	}
+	},
+	reads: [velocity],
+	writes: [position],
+})
 
-	destroy() {}
-}

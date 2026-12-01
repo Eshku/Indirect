@@ -1,153 +1,183 @@
 const { engine } = await import(`@client/Engine.js`)
 const { ecs } = engine.getManagers()
-const { churnTag, churnData, verification, position, velocity, rotation, componentA, componentB } = ecs.getComponentIDs()
+const { churnTag, churnData, verification, position, velocity, rotation, componentA, componentB } =
+	ecs.getComponentIDs()
 const { dataIntegrity } = ecs.getKernelIDs()
+
+import {
+	compile,
+	instantiate,
+	getQuery,
+	getEntities,
+	getChunkSize,
+	getComponentData,
+	setComponent,
+	destroyEntity,
+	destroyEntitiesInChunk,
+} from '@core/systemAPI.js'
+
 /**
- * A critical data integrity test system designed to detect stale data and memory corruption
- * bugs within the ECS core, particularly those related to chunk memory recycling.
+ * DataIntegrityTestSystem — a critical data integrity test designed to detect stale
+ * data and memory corruption bugs within the ECS core, particularly those related to
+ * chunk memory recycling.
  *
  * --- How It Works ---
- * 1.  **Churn Generation**: The system alternates between a "Creation" phase and a "Destruction" phase to
- *     create intense "churn"—the rapid creation and destruction of entities. This forces the engine's
- *     memory manager to recycle chunk slots frequently, creating opportunities for stale data bugs to appear.
- *
- * 2.  **Data Ownership Verification (The Core Test)**: The `schedule` method runs in parallel on worker threads.
- *     - **Priming**: The first time a worker sees a new entity, it writes the entity's *actual ID* into the
- *       `churnData.entityId` field. This "primes" the data with an ownership signature.
- *     - **Verification**: On all subsequent frames, the worker compares the `entityId` stored in the component
- *       against the actual `entityId` for that slot in the chunk.
- *     - **Detection**: If the IDs do **not** match, it proves the component data is stale from a previous,
- *       destroyed entity that occupied the same memory slot. This is a data corruption bug. The entity is
- *       marked with a failure status in its `Verification` component.
- *
- * 3.  **Reporting**: The `process` method runs on the main thread. It periodically queries for any entities
- *     marked with a failure status and logs a detailed `DATA CORRUPTION DETECTED!` error to the console.
+ * 1.  **Churn Generation**: alternates between a "Creation" phase and a "Destruction"
+ *     phase to create intense churn — rapid creation/destruction of entities — forcing
+ *     the memory manager to recycle chunk slots frequently.
+ * 2.  **Data Ownership Verification (The Core Test)**: the KERNEL runs in parallel on
+ *     worker threads. It primes `churnData.entityId` with the entity's actual ID on
+ *     first sight, then on subsequent frames compares the stored ID against the actual
+ *     ID for that slot. A mismatch proves stale data from a recycled slot → the entity
+ *     is marked with a failure status in its `verification` component.
+ * 3.  **Reporting**: the PROCESS work task queries for failure-marked entities and logs
+ *     a detailed `DATA CORRUPTION DETECTED!` error.
  */
-export class DataIntegrityTestSystem {
-	// --- System Dependencies for the Scheduler ---
-	static dependencies = {
-		dataIntegrity: {
-			reads: [churnData, verification],
-			writes: [churnData, verification],
-			context: {
-				churnData,
-				verification,
-			},
-		},
-		process: {
-			reads: [verification, churnData],
-		},
-	}
 
-	init() {
-		// --- Test Configuration ---
-		this.maxEntities = 2000
-		this.creationBatchSize = 100
-		this.destructionPercentage = 0.8 // Destroy 80% of entities each destruction phase
+const maxEntities = 2000
+const creationBatchSize = 100
+const destructionPercentage = 0.8 // Destroy 80% of entities each destruction phase
 
-		this.creationPhaseDuration = 2.0 // seconds
-		this.destructionPhaseDuration = 0.5 // seconds
-		this.phaseTimer = this.creationPhaseDuration
-		this.isCreationPhase = true
+const creationPhaseDuration = 2.0 // seconds
+const destructionPhaseDuration = 0.5 // seconds
+let phaseTimer = creationPhaseDuration
+let isCreationPhase = true
 
-		// --- Archetype Variant Setup for Resize Test ---
-		// This list of component combinations will be used to create a variety of unique
-		// archetypes, forcing the SharedArchetypeHashMap to resize.
-		this.archetypeVariantCounter = 0
-		this.archetypeVariants = [
-			{}, // Base archetype { churnTag, churnData, verification }
-			{ position: {} }, // + position
-			{ velocity: {} }, // + velocity
-			{ rotation: {} }, // + rotation
-			{ componentA: {} }, // + componentA
-			{ componentB: {} }, // + componentB
-			{ position: {}, velocity: {} }, // + position, velocity
-			{ position: {}, rotation: {} }, // + position, rotation
-		]
+// --- Archetype Variant Setup for Resize Test ---
+// This list of component combinations creates a variety of unique archetypes, forcing
+// the SharedArchetypeHashMap to resize.
+let archetypeVariantCounter = 0
+const archetypeVariants = [
+	{}, // Base archetype { churnTag, churnData, verification }
+	{ position: {} }, // + position
+	{ velocity: {} }, // + velocity
+	{ rotation: {} }, // + rotation
+	{ componentA: {} }, // + componentA
+	{ componentB: {} }, // + componentB
+	{ position: {}, velocity: {} }, // + position, velocity
+	{ position: {}, rotation: {} }, // + position, rotation
+]
 
-		// --- Queries ---
-		this.churnQuery = this.getQuery({ with: [churnTag] })
-		this.query = this.getQuery({ with: [churnTag, churnData, verification] })
+let churnQuery = null
+let query = null
+let verificationUpdatePayload = null
 
-		// --- Payloads ---
-		this.verificationUpdatePayload = this.compile(
+ecs.registerTask({
+	name: 'DataIntegrityTest Init',
+	frequency: 'init',
+	type: 'main_thread',
+	function: () => {
+		churnQuery = getQuery({ with: [churnTag] })
+		query = getQuery({ with: [churnTag, churnData, verification] })
+
+		verificationUpdatePayload = compile(
 			{ verification: { status: 2 } }, // The data we want to set
 		)
 
 		console.log('[ChurnTest] System initialized. Starting in Creation phase.')
-	}
+	},
+})
 
-	// Runs on the main thread, handles phase switching, entity creation/destruction, and visualization.
-	update({ deltaTime, currentVersion }) {
-		// --- Phase Management ---
-		this.phaseTimer -= deltaTime
-		if (this.phaseTimer <= 0) {
-			this.isCreationPhase = !this.isCreationPhase
-			this.phaseTimer = this.isCreationPhase ? this.creationPhaseDuration : this.destructionPhaseDuration
+// --- 1. CHURN (main-thread work): churn generation (create/destroy entities) ---
+const CHURN_TASK = ecs.registerTask({
+	name: 'DataIntegrityTest Churn',
+	frequency: 'logic',
+	type: 'main_thread',
+	function: ({ deltaTime, currentVersion }) => {
+		// --- Update phase timer ---
+		phaseTimer -= deltaTime
+		if (phaseTimer <= 0) {
+			isCreationPhase = !isCreationPhase
+			phaseTimer = isCreationPhase ? creationPhaseDuration : destructionPhaseDuration
 		}
 
 		// --- Execute Current Phase Logic ---
-		if (this.isCreationPhase) {
+		if (isCreationPhase) {
 			// Create new entities if we are below the max count.
-			const currentCount = this.churnQuery.count
-			if (currentCount < this.maxEntities) {
-				// This loop now creates entities with different archetypes to trigger
+			const currentCount = churnQuery.count
+			if (currentCount < maxEntities) {
+				// This loop creates entities with different archetypes to trigger
 				// the SharedArchetypeHashMap resize mechanism.
-				for (let i = 0; i < this.creationBatchSize; i++) {
-					const variantData = this.archetypeVariants[this.archetypeVariantCounter]
-					const payload = this.compile({
+				for (let i = 0; i < creationBatchSize; i++) {
+					const variantData = archetypeVariants[archetypeVariantCounter]
+					const payload = compile({
 						churnTag: {},
 						churnData: { creationTick: currentVersion, entityId: 0n },
 						verification: { status: 0 },
 						...variantData,
 					})
-					this.instantiate(payload, 1)
+					instantiate(payload, 1)
 
-					this.archetypeVariantCounter = (this.archetypeVariantCounter + 1) % this.archetypeVariants.length
+					archetypeVariantCounter = (archetypeVariantCounter + 1) % archetypeVariants.length
 				}
 			}
 		} else {
 			// Destroy a large portion of existing entities.
 			const entitiesToDestroy = []
-			const churnChunkIds = this.churnQuery.getChunks()
+			const churnChunkIds = churnQuery.getChunks()
 			for (let i = 0; i < churnChunkIds.length; i++) {
 				const chunkId = churnChunkIds[i]
-				const entities = this.getEntities(chunkId)
-				for (let j = 0; j < this.getChunkSize(chunkId); j++) {
-					if (Math.random() < this.destructionPercentage) {
+				const entities = getEntities(chunkId)
+				for (let j = 0; j < getChunkSize(chunkId); j++) {
+					if (Math.random() < destructionPercentage) {
 						entitiesToDestroy.push(entities[j])
 					}
 				}
 			}
 
 			for (const entityId of entitiesToDestroy) {
-				this.destroyEntity(entityId)
+				destroyEntity(entityId)
 			}
 		}
-	}
+	},
+})
 
-	/**
-	 * Schedules a data integrity check job for each relevant chunk.
-	 * @param {import('../../Managers/SystemManager/JobWriter.js').JobWriter} jobWriter
-	 */
-	schedule(jobWriter) {
-		jobWriter.scheduleForEachChunk(this.query, dataIntegrity)
-	}
+// --- Partitioner: emits one kernel job per relevant chunk each logic tick ---
+// Partitioner registered before kernel to mirror execution order.
+const PARTITION_TASK = ecs.registerTask({
+	name: 'DataIntegrityTest Partition',
+	frequency: 'logic',
+	type: 'partitioner',
+	reads: [churnTag],
+	function: writer => {
+		writer.scheduleQuery(query, KERNEL_TASK)
+	},
+})
 
-	// Runs on the main thread after parallel jobs. Reports any detected corruption.
-	process({ currentVersion }) {
+// --- 2. KERNEL (parallel): data ownership verification per chunk ---
+const KERNEL_TASK = ecs.registerTask({
+	name: 'DataIntegrityTest Kernel',
+	frequency: 'logic',
+	type: 'kernel',
+	kernel: dataIntegrity,
+	reads: [churnData, verification],
+	writes: [churnData, verification],
+	context: {
+		churnData,
+		verification,
+	},
+})
+
+// --- 3. REPORT (main-thread work): reports any detected corruption ---
+ecs.registerTask({
+	name: 'DataIntegrityTest Report',
+	frequency: 'logic',
+	type: 'main_thread',
+	function: ({ currentVersion }) => {
 		// Only run the check periodically to avoid log spam.
 		if (currentVersion % 60 !== 0) return
 
-		const chunkIds = this.query.getChunks()
+		const chunkIds = query.getChunks()
 		for (let i = 0; i < chunkIds.length; i++) {
 			const chunkId = chunkIds[i]
-			const verifications = this.getComponentData(chunkId, verification)
-			const churnDataComponent = this.getComponentData(chunkId, churnData)
-			const entities = this.getEntities(chunkId)
+			const verifications = getComponentData(chunkId, verification)
+			const churnDataComponent = getComponentData(chunkId, churnData)
+			const entities = getEntities(chunkId)
+			//console.log(`Running integrity test chunk ${chunkId} with ${getChunkSize(chunkId)} entities.`)
 
-			for (let j = 0; j < this.getChunkSize(chunkId); j++) {
+			for (let j = 0; j < getChunkSize(chunkId); j++) {
 				// Check for failure status (-1) that hasn't been logged yet.
+
 				if (verifications.status[j] === -1) {
 					const entityId = entities[j]
 					const storedEntityId = churnDataComponent.entityId[j]
@@ -163,17 +193,11 @@ export class DataIntegrityTestSystem {
 					})
 
 					// Mark as logged to prevent spamming the console every frame for the same error.
-					this.setComponent(entityId, this.verificationUpdatePayload)
+					setComponent(entityId, verificationUpdatePayload)
 				}
 			}
 		}
-	}
-
-	destroy() {
-		// HMR Cleanup: Destroy all entities created by this system.
-		const chunkIds = this.churnQuery.getChunks()
-		for (let i = 0; i < chunkIds.length; i++) {
-			this.destroyEntitiesInChunk(chunkIds[i])
-		}
-	}
-}
+	},
+	// reads verification + churnData -> resolver orders it AFTER the kernel (RAW).
+	reads: [verification, churnData],
+})

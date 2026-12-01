@@ -4,6 +4,46 @@ const { interpret } = await import('./ComponentInterpreter.js')
 const getTypedArrayConstructor = type => TYPED_ARRAY_MAP[type] || null
 
 /**
+ * Aligns `componentInfo.byteSize` to the given `alignment` and returns the resulting offset.
+ * Mutates `componentInfo.byteSize` in place.
+ * @param {object} componentInfo - The component blueprint being built.
+ * @param {number} alignment - The byte alignment requirement (typically BYTES_PER_ELEMENT).
+ * @returns {number} The aligned offset for the next property.
+ */
+const alignOffset = (componentInfo, alignment) => {
+	if (alignment > 0 && componentInfo.byteSize % alignment !== 0) {
+		componentInfo.byteSize += alignment - (componentInfo.byteSize % alignment)
+	}
+	return componentInfo.byteSize
+}
+
+/**
+ * Computes the byte size of a property definition for sorting purposes.
+ * Larger types sort first to minimize alignment padding.
+ * @param {object} definition - The schema property definition.
+ * @returns {number} Byte size of the property's storage type.
+ */
+const getPropByteSize = definition => {
+	const { type, of, capacity, length, storageType } = definition
+
+	// flat_array: total size = capacity * itemSize
+	if (type === 'flat_array') {
+		const itemType = typeof of === 'string' ? of : (of && of.type) || 'u32'
+		const len = capacity || length || 1
+		const Ctor = getTypedArrayConstructor(itemType)
+		return Ctor ? Ctor.BYTES_PER_ELEMENT * len : 0
+	}
+
+	// Resolve storage type for bitmask/enum/string/component
+	let resolvedType = storageType || type
+	if (type === 'string') resolvedType = 'u32'
+	else if (type === 'component') resolvedType = 'u16'
+
+	const Ctor = getTypedArrayConstructor(resolvedType)
+	return Ctor ? Ctor.BYTES_PER_ELEMENT : 0
+}
+
+/**
  * A registry of processors for different schema property types.
  * Each processor is responsible for parsing its type definition, calculating memory layout,
  * and compiling default values.
@@ -21,12 +61,9 @@ const PrimitiveTypeProcessors = Object.keys(TYPED_ARRAY_MAP).reduce((processors,
 
 			// Align the current offset to the requirement of this property.
 			const alignment = arrayConstructor.BYTES_PER_ELEMENT
-			if (alignment > 0 && componentInfo.byteSize % alignment !== 0) {
-				componentInfo.byteSize += alignment - (componentInfo.byteSize % alignment)
-			}
-			const offset = componentInfo.byteSize
+			const offset = alignOffset(componentInfo, alignment)
 
-			componentInfo.properties[propName] = {
+			componentInfo.propLayout[propName] = {
 				type: definition.type,
 				alignment,
 				arrayConstructor,
@@ -34,13 +71,7 @@ const PrimitiveTypeProcessors = Object.keys(TYPED_ARRAY_MAP).reduce((processors,
 				offset,
 			}
 
-			if (definition.shared) {
-				// A shared property does not get its own storage in the chunk.
-				// We have recorded its info in `properties`, so now we can return.
-				return
-			}
-
-			componentInfo.propertyKeys.push(propName)
+			componentInfo.propOrder.push(propName)
 			componentInfo.byteSize += arrayConstructor.BYTES_PER_ELEMENT
 		},
 	}
@@ -62,11 +93,6 @@ Object.assign(TypeProcessors, {
 		 * The `default` value for a bitmask must be a number, which is a bitwise combination
 		 * of the values in the `of` object.
 		 */ parse(propName, definition, componentInfo, implicitKeys, componentName, constants) {
-			if (definition.shared) {
-				throw new Error(
-					`SchemaCompiler: The 'shared' flag is not supported for bitmask properties like '${componentName}.${propName}'.`,
-				)
-			}
 			const { storageType, of: flagMap } = definition
 			const arrayConstructor = getTypedArrayConstructor(storageType)
 
@@ -80,22 +106,19 @@ Object.assign(TypeProcessors, {
 
 			// Align the current offset to the requirement of this property.
 			const alignment = arrayConstructor.BYTES_PER_ELEMENT
-			if (alignment > 0 && componentInfo.byteSize % alignment !== 0) {
-				componentInfo.byteSize += alignment - (componentInfo.byteSize % alignment)
-			}
-			const offset = componentInfo.byteSize
+			const offset = alignOffset(componentInfo, alignment)
 
-			componentInfo.properties[propName] = {
+			componentInfo.propLayout[propName] = {
 				type: storageType,
 				alignment,
 				arrayConstructor,
 				readMethod,
 				offset,
 			}
-			componentInfo.propertyKeys.push(propName)
+			componentInfo.propOrder.push(propName)
 			componentInfo.byteSize += arrayConstructor.BYTES_PER_ELEMENT
 
-			componentInfo.representations[propName].flagMap = flagMap
+			componentInfo.schemaDefs[propName].flagMap = flagMap
 			constants[propName.toUpperCase()] = Object.freeze(flagMap)
 		},
 	},
@@ -132,34 +155,24 @@ Object.assign(TypeProcessors, {
 				valueMap[integerValue] = valueName
 			}
 
-			if (definition.shared) {
-				componentInfo.representations[propName].enumMap = enumMap
-				componentInfo.representations[propName].valueMap = valueMap
-				constants[propName.toUpperCase()] = Object.freeze(enumMap)
-				return
-			}
-
 			const readMethod = `get${arrayConstructor.name.replace('Array', '')}`
 
 			// Align the current offset to the requirement of this property.
 			const alignment = arrayConstructor.BYTES_PER_ELEMENT
-			if (alignment > 0 && componentInfo.byteSize % alignment !== 0) {
-				componentInfo.byteSize += alignment - (componentInfo.byteSize % alignment)
-			}
-			const offset = componentInfo.byteSize
+			const offset = alignOffset(componentInfo, alignment)
 
-			componentInfo.properties[propName] = {
+			componentInfo.propLayout[propName] = {
 				type: storageType,
 				alignment,
 				arrayConstructor,
 				readMethod,
 				offset,
 			}
-			componentInfo.propertyKeys.push(propName)
+			componentInfo.propOrder.push(propName)
 			componentInfo.byteSize += arrayConstructor.BYTES_PER_ELEMENT
 
-			componentInfo.representations[propName].enumMap = enumMap
-			componentInfo.representations[propName].valueMap = valueMap
+			componentInfo.schemaDefs[propName].enumMap = enumMap
+			componentInfo.schemaDefs[propName].valueMap = valueMap
 			constants[propName.toUpperCase()] = Object.freeze(enumMap)
 		},
 	},
@@ -172,11 +185,6 @@ Object.assign(TypeProcessors, {
 		 * It also creates an implicit `my_array_count` property (a `u8`) to store the *current* length of the
 		 * array for each entity, which can be less than the total capacity.
 		 */ parse(propName, definition, componentInfo, implicitKeys, componentName, constants) {
-			if (definition.shared) {
-				throw new Error(
-					`SchemaCompiler: The 'shared' flag is not supported for complex types like 'flat_array' in '${componentName}.${propName}'.`,
-				)
-			}
 			const { of, capacity, lengthProperty: userDefinedLengthProp } = definition
 			const len = capacity ?? definition.length
 
@@ -267,27 +275,27 @@ Object.assign(TypeProcessors, {
 				)
 			}
 
-			componentInfo.representations[propName].itemRepresentation = itemRepresentation
-			componentInfo.representations[propName].capacity = len
+			componentInfo.schemaDefs[propName].itemRepresentation = itemRepresentation
+			componentInfo.schemaDefs[propName].capacity = len
 
 			const itemConstructor = getTypedArrayConstructor(itemRepresentation.type)
 			const arrayStartPropName = `${propName}0`
 			const lengthPropName = userDefinedLengthProp || `${propName}_count`
 
 			const lengthProperty = userDefinedLengthProp || `${propName}_count`
-			componentInfo.representations[propName].lengthProperty = lengthProperty
-			if (componentInfo.originalSchemaKeys.indexOf(lengthProperty) === -1) {
+			componentInfo.schemaDefs[propName].lengthProperty = lengthProperty
+			if (componentInfo.propOrder.indexOf(lengthProperty) === -1) {
 				const lenPropType = 'u8'
 				const lenArrayConstructor = getTypedArrayConstructor(lenPropType)
-				componentInfo.properties[lengthProperty] = {
+				componentInfo.propLayout[lengthProperty] = {
 					type: lenPropType,
 					alignment: lenArrayConstructor.BYTES_PER_ELEMENT,
 					arrayConstructor: lenArrayConstructor,
 					readMethod: `get${lenArrayConstructor.name.replace('Array', '')}`,
-					offset: componentInfo.byteSize, // This will be incorrect if not last, but it is.
+					offset: alignOffset(componentInfo, lenArrayConstructor.BYTES_PER_ELEMENT),
 					propName: lengthProperty,
 				}
-				componentInfo.propertyKeys.push(lengthProperty)
+				componentInfo.propOrder.push(lengthProperty)
 				implicitKeys.push(lengthProperty)
 				componentInfo.byteSize += lenArrayConstructor.BYTES_PER_ELEMENT
 			}
@@ -297,24 +305,16 @@ Object.assign(TypeProcessors, {
 				const readMethod = `get${arrayConstructor.name.replace('Array', '')}`
 
 				const alignment = arrayConstructor.BYTES_PER_ELEMENT
-				if (alignment > 0 && componentInfo.byteSize % alignment !== 0) {
-					componentInfo.byteSize += alignment - (componentInfo.byteSize % alignment)
-				}
-				const offset = componentInfo.byteSize
+				const offset = alignOffset(componentInfo, alignment)
 
-				componentInfo.properties[key] = { type: itemStorageType, arrayConstructor, readMethod, offset, alignment }
-				componentInfo.propertyKeys.push(key)
+				componentInfo.propLayout[key] = { type: itemStorageType, arrayConstructor, readMethod, offset, alignment }
+				componentInfo.propOrder.push(key)
 				componentInfo.byteSize += arrayConstructor.BYTES_PER_ELEMENT
 			}
 		},
 	},
 	rpn: {
 		parse(propName, definition, componentInfo, implicitKeys, componentName, constants) {
-			if (definition.shared) {
-				throw new Error(
-					`SchemaCompiler: The 'shared' flag is not supported for complex types like 'rpn' in '${componentName}.${propName}'.`,
-				)
-			}
 			const { streamDataType = 'f32', streamCapacity, instanceCapacity } = definition
 
 			if (typeof streamCapacity !== 'number' || streamCapacity <= 0 || !Number.isInteger(streamCapacity)) {
@@ -328,7 +328,7 @@ Object.assign(TypeProcessors, {
 				)
 			}
 
-			componentInfo.representations[propName] = {
+			componentInfo.schemaDefs[propName] = {
 				...definition,
 				originalKey: propName,
 				streamProperty: `${propName}_rpnStream`,
@@ -342,7 +342,7 @@ Object.assign(TypeProcessors, {
 			// This ensures the target handler finds the expected structure in componentInfo.
 			const streamPropName = `${propName}_rpnStream`
 			const streamPropDef = { of: streamDataType, capacity: streamCapacity }
-			componentInfo.representations[streamPropName] = {
+			componentInfo.schemaDefs[streamPropName] = {
 				type: 'flat_array',
 				originalKey: streamPropName,
 				...streamPropDef,
@@ -350,7 +350,7 @@ Object.assign(TypeProcessors, {
 
 			const startsPropName = `${propName}_formulaStarts`
 			const startsPropDef = { of: 'i16', capacity: instanceCapacity }
-			componentInfo.representations[startsPropName] = {
+			componentInfo.schemaDefs[startsPropName] = {
 				type: 'flat_array',
 				originalKey: startsPropName,
 				...startsPropDef,
@@ -358,7 +358,7 @@ Object.assign(TypeProcessors, {
 
 			const lengthsPropName = `${propName}_formulaLengths`
 			const lengthsPropDef = { of: 'u8', capacity: instanceCapacity }
-			componentInfo.representations[lengthsPropName] = {
+			componentInfo.schemaDefs[lengthsPropName] = {
 				type: 'flat_array',
 				originalKey: lengthsPropName,
 				...lengthsPropDef,
@@ -367,7 +367,7 @@ Object.assign(TypeProcessors, {
 			// Delegate to the flat_array handler for the underlying data structures
 			const flatArrayHandler = TypeProcessors.flat_array
 			flatArrayHandler.parse(streamPropName, streamPropDef, componentInfo, implicitKeys, componentName)
-			componentInfo.representations[propName].streamLengthProperty = `${propName}_rpnStream_count`
+			componentInfo.schemaDefs[propName].streamLengthProperty = `${propName}_rpnStream_count`
 
 			flatArrayHandler.parse(startsPropName, startsPropDef, componentInfo, implicitKeys, componentName)
 			flatArrayHandler.parse(lengthsPropName, lengthsPropDef, componentInfo, implicitKeys, componentName)
@@ -429,17 +429,15 @@ export class SchemaCompiler {
 		const componentInfo = {
 			typeID,
 			componentName, // Store componentName here for TypeProcessors to access
-			propertyKeys: [],
-			representations: {}, // High-level schema info for interpretation/reconstruction
-			originalSchemaKeys: [], // Preserves original key order for shorthand resolution
-			properties: {}, //
+			propOrder: [],
+			explicitSchemaKeys: [], // User-defined schema keys (sorted), used by reconstruct to find explicit properties like flat_array/rpn
+			schemaDefs: {}, // High-level schema info for interpretation/reconstruction
+			propLayout: {}, //
 			byteSize: 0, //
 			alignment: 0, //
-			sharedProperties: [], //! currently not used
-			perEntityProperties: [],
+			shorthandProp: null, // Explicitly marked shorthand target property name
 			isTrackable: !!schema.meta?.isTrackable, 
 		}
-
 		// Filter out the 'meta' block before processing properties.
 		const schemaKeys = Object.keys(schema).filter(key => key !== 'meta');
 
@@ -447,24 +445,22 @@ export class SchemaCompiler {
 			return componentInfo
 		}
 
-		// The order of keys is critical for the "shorthand" feature, which relies on the first property.
-		// Do NOT sort schemaKeys. Modern JS (ES2015+) preserves definition order for non-integer keys.
-		//const schemaKeys = Object.keys(schema)
-		componentInfo.originalSchemaKeys = [...schemaKeys]
+		// Sort properties by storage size descending (largest first) to minimize alignment padding.
+		// Special properties (flat_array _count) are appended last and excluded from sorting.
+		schemaKeys.sort((a, b) => getPropByteSize(schema[b]) - getPropByteSize(schema[a]))
+		componentInfo.explicitSchemaKeys = [...schemaKeys]
 		const implicitKeys = []
 		for (const propName of schemaKeys) {
 			const propDefinition = schema[propName]
 			this._parseProperty(propName, propDefinition, componentInfo, implicitKeys, componentName, constants)
 		}
 
-		componentInfo.originalSchemaKeys.push(...implicitKeys)
-
-		componentInfo.propertyKeys = [...new Set(componentInfo.propertyKeys)]
+		componentInfo.propOrder = [...new Set(componentInfo.propOrder)]
 
 		// Determine the alignment for the entire component based on its largest member.
 		let maxAlignment = 0
-		for (const key of componentInfo.propertyKeys) {
-			const prop = componentInfo.properties[key]
+		for (const key of componentInfo.propOrder) {
+			const prop = componentInfo.propLayout[key]
 			if (!prop) continue
 			const propAlignment = prop.alignment || prop.arrayConstructor.BYTES_PER_ELEMENT
 			//console.log(`[SchemaCompiler] ${componentName}.${key}: offset=${prop.offset}, size=${prop.arrayConstructor.BYTES_PER_ELEMENT}, alignment=${propAlignment}`);
@@ -472,36 +468,19 @@ export class SchemaCompiler {
 		}
 		componentInfo.alignment = maxAlignment
 
-		for (const propName of componentInfo.originalSchemaKeys) {
-			if (componentInfo.representations[propName]?.shared) {
-				componentInfo.sharedProperties.push(propName)
-			} else {
-				componentInfo.perEntityProperties.push(propName)
+		// Identify explicit shorthand target (property marked with shorthand: true)
+		for (const propName of componentInfo.propOrder) {
+			const rep = componentInfo.schemaDefs[propName]
+			if (!rep) continue
+			if (rep.shorthand === true) {
+				if (componentInfo.shorthandProp !== null) {
+					throw new Error(
+						`SchemaCompiler: Multiple properties marked shorthand: true in "${componentName}". ` +
+							`"${componentInfo.shorthandProp}" and "${propName}". Only one shorthand target is allowed.`,
+					)
+				}
+				componentInfo.shorthandProp = propName
 			}
-		}
-
-		// If the component has any shared properties, add a 'prototypeId' to its schema.
-		// This ID will be stored on the entity's chunk and point to the actual shared data.
-		if (componentInfo.sharedProperties.length > 0) {
-			const prototypeIdPropName = 'prototypeId'
-			const arrayConstructor = getTypedArrayConstructor('u32')
-			const readMethod = `get${arrayConstructor.name.replace('Array', '')}`
-
-			const alignment = arrayConstructor.BYTES_PER_ELEMENT
-			if (alignment > 0 && componentInfo.byteSize % alignment !== 0) {
-				componentInfo.byteSize += alignment - (componentInfo.byteSize % alignment)
-			}
-			const offset = componentInfo.byteSize
-
-			componentInfo.properties[prototypeIdPropName] = {
-				type: 'u32',
-				alignment,
-				arrayConstructor,
-				readMethod,
-				offset,
-			}
-			componentInfo.propertyKeys.push(prototypeIdPropName)
-			componentInfo.byteSize += arrayConstructor.BYTES_PER_ELEMENT
 		}
 
 		return componentInfo
@@ -532,7 +511,7 @@ export class SchemaCompiler {
 			}
 		}
 
-		componentInfo.representations[propName] = { ...definitionObject, originalKey: propName }
+		componentInfo.schemaDefs[propName] = { ...definitionObject, originalKey: propName }
 		const handler = TypeProcessors[type]
 
 		if (handler?.parse) {
@@ -555,25 +534,17 @@ export class SchemaCompiler {
 	 */
 	_compileDefaults(componentInfo, compiledDefaults) {
 		const defaultValues = {}
-		for (const propName in componentInfo.representations) {
-			const rep = componentInfo.representations[propName]
-			if (rep.default !== undefined) {
-				defaultValues[propName] = rep.default
-			}
+		for (const propKey of componentInfo.propOrder) {
+			const rep = componentInfo.schemaDefs[propKey]
+			const defaultValue = rep && rep.default !== undefined ? rep.default : 0
+			defaultValues[propKey] = defaultValue
+			compiledDefaults[propKey] = defaultValue
 		}
 
 		// Interpret the high-level default values (like 'IDLE' for an enum) into their
 		// raw, numeric equivalents using the single source of truth for this logic.
 		const interpretedDefaults = interpret(componentInfo.typeID, defaultValues)
 		Object.assign(compiledDefaults, interpretedDefaults)
-
-		// Ensure all properties defined in the final schema have a default value, even if it's 0.
-		// This prevents `undefined` values in component arrays.
-		for (const propKey of componentInfo.propertyKeys) {
-			if (compiledDefaults[propKey] === undefined) {
-				compiledDefaults[propKey] = 0
-			}
-		}
 	}
 }
 

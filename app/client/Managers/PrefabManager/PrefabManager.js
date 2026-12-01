@@ -151,6 +151,30 @@ export class PrefabManager {
 	}
 
 	/**
+	 * Retrieves a data object containing default values for a specified set of components from a prefab.
+	 * This is a helper to build a source object for the PayloadCompiler, reducing boilerplate in systems.
+	 * @param {string} prefabName - The name of the prefab.
+	 * @param {Set<number>} componentIds - A set of component type IDs to get defaults for.
+	 * @returns {object} An object where keys are component names and values are their default data from the prefab.
+	 * @throws {Error} If the prefab is not found or not preloaded.
+	 */
+	getPrefabDefaultsForComponents(prefabName, componentIds) {
+		const prefabData = this.getPrefabData(prefabName)
+		if (!prefabData) {
+			throw new Error(`PrefabManager: Prefab '${prefabName}' not found or not preloaded.`)
+		}
+
+		const defaults = {}
+		for (const componentId of componentIds) {
+			const componentName = this.componentManager.getComponentNameByTypeID(componentId)
+			if (prefabData.hasOwnProperty(componentName)) {
+				defaults[componentName] = prefabData[componentName] || {}
+			}
+		}
+		return defaults
+	}
+
+	/**
 	 * Asynchronously loads and processes prefab data from the file system, handling inheritance and caching the final result.
 	 * This is intended to be used during a loading phase.
 	 * @param {string} prefabName - The name of the prefab (e.g., 'Items/Skills/Fireball').

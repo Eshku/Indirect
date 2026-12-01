@@ -27,6 +27,9 @@
 	"cursor": {
 		"path": "client/Data/Prefabs/UI/Cursor.json"
 	},
+	"camera": {
+		"path": "client/Data/Prefabs/camera.json"
+	},
 	"test_prefab": {
 		"path": "client/Data/Prefabs/Tests/TestPrefab.json"
 	},

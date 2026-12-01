@@ -1,8 +1,15 @@
 const { engine } = await import(`@client/Engine.js`)
 const { ecs, assetManager } = engine.getManagers()
 
+import {
+	getQuery,
+	getComponentData,
+	getChunkSize,
+	getDirty,
+	createScratchBuffer,
+} from '@core/systemAPI.js'
+
 const { viewable, position, rotation, scale, tint, visibility } = ecs.getComponentIDs()
-const { SpriteFactorySystem, LayerFactorySystem } = ecs.getSystemIDs()
 const { playerProjectile } = ecs.getComponentIDs()
 
 /**
@@ -10,54 +17,52 @@ const { playerProjectile } = ecs.getComponentIDs()
  * with the data from an entity's components. This system is highly optimized to
  * only update sprites when their corresponding component data has changed.
  */
-export class SyncTransforms {
-	static runsAfter = [SpriteFactorySystem, LayerFactorySystem]
 
-	init() {
-		this.positionQuery = this.getQuery({
-			with: [viewable, position],
-			 // Position is high-volatility.
-		})
 
-		this.rotationQuery = this.getQuery({
-			with: [viewable, rotation],
-			 // Rotation is high-volatility.
-		})
 
-		this.scaleQuery = this.getQuery({
-			with: [viewable, scale],
-			modified: [scale], // Scale is low-volatility, changes are rare.
-		})
+const positionQuery = getQuery({
+	with: [viewable, position],
+	// Position is high-volatility.
+})
+const rotationQuery = getQuery({
+	with: [viewable, rotation],
+	// Rotation is high-volatility.
+})
+const scaleQuery = getQuery({
+	with: [viewable, scale],
+	modified: [scale], // Scale is low-volatility, changes are rare.
+})
+const tintQuery = getQuery({
+	with: [viewable, tint],
+	modified: [tint],
+})
+const visibilityQuery = getQuery({
+	with: [viewable, visibility],
+	// This query is intentionally NOT reactive on the broad-phase (`modified:`). We iterate all
+	// matching chunks and use the narrow-phase `getDirty` check below. This is because a
+	// reactive `modified:` query will not detect changes on entities that undergo a structural
+	// change in the same frame, as the broad-phase dirty flag is not transferred to the new chunk.
+})
+let displayObjectStorage = assetManager.displayObjectStorage
+let scratchBuffer = createScratchBuffer()
 
-		this.tintQuery = this.getQuery({
-			with: [viewable, tint],
-			modified: [tint],
-		})
-
-		this.visibilityQuery = this.getQuery({
-			with: [viewable, visibility],
-			// This query is intentionally NOT reactive on the broad-phase (`modified:`). We iterate all
-			// matching chunks and use the narrow-phase `getDirty` check below. This is because a
-			// reactive `modified:` query will not detect changes on entities that undergo a structural
-			// change in the same frame, as the broad-phase dirty flag is not transferred to the new chunk.
-		})
-
-		this.displayObjectStorage = assetManager.displayObjectStorage
-		this.scratchBuffer = this.createScratchBuffer()
-	}
-
-	update() {
+ecs.registerTask({
+	name: 'SyncTransforms',
+	frequency: 'pre-render',
+	type: 'main_thread',
+	reads: [viewable, position, rotation, scale, tint, visibility],
+	writes: [],
+	function: () => {
 		// --- Position Sync ---
-		const positionChunkIds = this.positionQuery.getChunks()
+		const positionChunkIds = positionQuery.getChunks()
 		for (let i = 0; i < positionChunkIds.length; i++) {
 			const chunkId = positionChunkIds[i]
-			const viewableRefs = this.getComponentData(chunkId, viewable).spriteRef
-			const positionArrays = this.getComponentData(chunkId, position)
+			const viewableRefs = getComponentData(chunkId, viewable).spriteRef
+			const positionArrays = getComponentData(chunkId, position)
 
 			const posX = positionArrays.x
 			const posY = positionArrays.y
-			const displayObjectStorage = this.displayObjectStorage
-			const chunkSize = this.getChunkSize(chunkId)
+			const chunkSize = getChunkSize(chunkId)
 
 			for (let indexInChunk = 0; indexInChunk < chunkSize; indexInChunk++) {
 				const spriteRef = viewableRefs[indexInChunk]
@@ -69,15 +74,14 @@ export class SyncTransforms {
 		}
 
 		// --- Rotation Sync ---
-		const rotationChunkIds = this.rotationQuery.getChunks()
+		const rotationChunkIds = rotationQuery.getChunks()
 		for (let i = 0; i < rotationChunkIds.length; i++) {
 			const chunkId = rotationChunkIds[i]
-			const viewableRefs = this.getComponentData(chunkId, viewable).spriteRef
-			const rotationArrays = this.getComponentData(chunkId, rotation)
+			const viewableRefs = getComponentData(chunkId, viewable).spriteRef
+			const rotationArrays = getComponentData(chunkId, rotation)
 
 			const angle = rotationArrays.angle
-			const displayObjectStorage = this.displayObjectStorage
-			const chunkSize = this.getChunkSize(chunkId)
+			const chunkSize = getChunkSize(chunkId)
 
 			for (let indexInChunk = 0; indexInChunk < chunkSize; indexInChunk++) {
 				const spriteRef = viewableRefs[indexInChunk]
@@ -88,21 +92,20 @@ export class SyncTransforms {
 
 		// --- Scale Sync ---
 		// Scale is low-volatility, so we keep the reactive query and the narrow-phase check.
-		const scaleChunkIds = this.scaleQuery.getChunks()
+		const scaleChunkIds = scaleQuery.getChunks()
 		for (let i = 0; i < scaleChunkIds.length; i++) {
 			const chunkId = scaleChunkIds[i]
-			const viewableRefs = this.getComponentData(chunkId, viewable).spriteRef
-			const scaleArrays = this.getComponentData(chunkId, scale)
+			const viewableRefs = getComponentData(chunkId, viewable).spriteRef
+			const scaleArrays = getComponentData(chunkId, scale)
 
 			const scaleX = scaleArrays.x
 			const scaleY = scaleArrays.y
-			const displayObjectStorage = this.displayObjectStorage
 
 			// Get the indices of entities whose `scale` component has changed.
-			const changedCount = this.getDirty(chunkId, scale, this.scratchBuffer)
+			const changedCount = getDirty(chunkId, scale, scratchBuffer)
 
 			for (let j = 0; j < changedCount; j++) {
-				const indexInChunk = this.scratchBuffer[j]
+				const indexInChunk = scratchBuffer[j]
 				const spriteRef = viewableRefs[indexInChunk]
 				const view = displayObjectStorage[spriteRef]
 				view.scale.set(scaleX[indexInChunk], scaleY[indexInChunk])
@@ -110,18 +113,18 @@ export class SyncTransforms {
 		}
 
 		// --- Tint Sync ---
-		const tintChunkIds = this.tintQuery.getChunks()
+		const tintChunkIds = tintQuery.getChunks()
 		for (let i = 0; i < tintChunkIds.length; i++) {
 			const chunkId = tintChunkIds[i]
-			const viewableRefs = this.getComponentData(chunkId, viewable).spriteRef
-			const tints = this.getComponentData(chunkId, tint)
+			const viewableRefs = getComponentData(chunkId, viewable).spriteRef
+			const tints = getComponentData(chunkId, tint)
 
 			// Get the indices of entities whose `tint` component has changed.
-			const changedCount = this.getDirty(chunkId, tint, this.scratchBuffer)
+			const changedCount = getDirty(chunkId, tint, scratchBuffer)
 			for (let j = 0; j < changedCount; j++) {
-				const indexInChunk = this.scratchBuffer[j]
+				const indexInChunk = scratchBuffer[j]
 				const spriteRef = viewableRefs[indexInChunk]
-				const view = this.displayObjectStorage[spriteRef]
+				const view = displayObjectStorage[spriteRef]
 
 				const r = Math.floor(tints.r[indexInChunk] * 255)
 				const g = Math.floor(tints.g[indexInChunk] * 255)
@@ -132,22 +135,22 @@ export class SyncTransforms {
 		}
 
 		// --- Visibility Sync ---
-		const visibilityChunkIds = this.visibilityQuery.getChunks()
+		const visibilityChunkIds = visibilityQuery.getChunks()
 		for (let i = 0; i < visibilityChunkIds.length; i++) {
 			const chunkId = visibilityChunkIds[i]
-			const viewableRefs = this.getComponentData(chunkId, viewable).spriteRef
-			const visibilities = this.getComponentData(chunkId, visibility)
+			const viewableRefs = getComponentData(chunkId, viewable).spriteRef
+			const visibilities = getComponentData(chunkId, visibility)
 
 			// Use the narrow-phase check to find entities whose visibility has changed since the last visual frame.
-			const changedCount = this.getDirty(chunkId, visibility, this.scratchBuffer)
+			const changedCount = getDirty(chunkId, visibility, scratchBuffer)
 			for (let j = 0; j < changedCount; j++) {
-				const indexInChunk = this.scratchBuffer[j]
+				const indexInChunk = scratchBuffer[j]
 				const isVisible = !!visibilities.isVisible[indexInChunk]
 
 				const spriteRef = viewableRefs[indexInChunk]
-				const view = this.displayObjectStorage[spriteRef]
+				const view = displayObjectStorage[spriteRef]
 				view.visible = isVisible
 			}
 		}
-	}
-}
+	},
+})

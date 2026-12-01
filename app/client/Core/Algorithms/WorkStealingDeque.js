@@ -246,16 +246,13 @@ export class WorkStealingDeque {
 	 * into the thief's deque. Called by a THIEF thread.
 	 * @param {WorkStealingDeque} thiefDeque - The deque of the thief thread to push stolen jobs into. * @param {number[]} out_stolenJobs - A pre-allocated array to write stolen jobs into, to avoid allocation.
 	 * @returns {boolean} `true` if jobs were successfully stolen, `false` otherwise.
-	 *
-	 *  proportional \ adaptive work-stealing implementation - more efficient for large bursts.
-	 * Not a steal-k (fixed size work-stealing).
+	 *.
+	 * Not a steal-k.
 	 *
 	 */
 	stealHalf(thiefDeque, out_stolenJobs) {
 		const h = Atomics.load(this.queueStates, this.headOffset)
 		const t = Atomics.load(this.queueStates, this.tailOffset)
-
-		
 
 		const size = t - h
 		if (size <= 0n) {
@@ -265,7 +262,6 @@ export class WorkStealingDeque {
 		// Determine how many jobs to attempt to steal.
 		const numToSteal = size > 1n ? (size + 1n) / 2n : 1n
 		out_stolenJobs.length = 0
-
 
 		for (let i = 0; i < numToSteal; i++) {
 			const job = this.steal()

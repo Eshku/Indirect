@@ -12,6 +12,18 @@
  * @property {Map<string, string>} assetManifest - Maps unique asset names to their corresponding file paths.
  * @property {PIXI.DisplayObject[]} _managedDisplayObjects - A pool of managed PIXI.DisplayObject instances. The index is the `Ref`.
  * @property {number[]} _freeDisplayObjectRefs - A stack of available indices (Refs) in the `_managedDisplayObjects` pool.
+ *
+ * IMPORTANT: `spriteRef` is a reference to a sprite *instance* in the pool, NOT to the texture asset itself.
+ * Each call to `acquireSpriteRefSync`/`acquireSpriteRef` creates a new PIXI.Sprite from the (shared) texture
+ * and returns a fresh pool index. Therefore two entities using the same asset name (e.g. 'spinningDrone')
+ * will receive different spriteRef values pointing to two separate PIXI.Sprite objects that share the
+ * same underlying PIXI.Texture. This is intentional: each entity needs its own sprite so it can be
+ * independently positioned, rotated, scaled, tinted, and destroyed.
+ *
+ * For rendering / batching: PixiJS's batch renderer groups sprites that share the same texture, blend
+ * mode, and container into draw calls. Entities sharing an asset name therefore CAN be batched into a
+ * single draw call by PixiJS (they share the texture), but they are distinct sprite instances — this is
+ * NOT manual WebGL instanced rendering.
  */
 
 export class AssetManager {

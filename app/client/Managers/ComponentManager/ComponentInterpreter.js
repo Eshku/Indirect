@@ -67,13 +67,14 @@ export function resolveComponentData(typeID, data) {
 	// Step 1: Handle shorthand.
 	const dataType = typeof objectData
 	if (dataType === 'number' || dataType === 'string' || dataType === 'boolean') {
-		if (info.originalSchemaKeys && info.originalSchemaKeys.length > 0) {
-			const firstPropKey = info.originalSchemaKeys[0]
-			objectData = { [firstPropKey]: objectData }
-		} else {
-			console.error(`ComponentInterpreter: Invalid shorthand for component "${info.componentName}". Tag components cannot have data.`)
-			objectData = {}
+		const shorthandProp = info.shorthandProp
+		if (!shorthandProp) {
+			throw new Error(
+				`ComponentInterpreter: Invalid shorthand for component "${info.componentName}". ` +
+					`No property marked with shorthand: true. Tag components cannot have data.`,
+			)
 		}
+		objectData = { [shorthandProp]: objectData }
 	} else if (objectData === null || typeof objectData !== 'object') {
 		// Handle null or other invalid types by treating them as an empty object,
 		// which will then be filled with defaults.
@@ -82,8 +83,8 @@ export function resolveComponentData(typeID, data) {
 
 	// Step 2: Apply high-level defaults from the schema.
 	const highLevelDefaults = {}
-	for (const propName of info.originalSchemaKeys) {
-		const rep = info.representations[propName]
+	for (const propName of info.explicitSchemaKeys) {
+		const rep = info.schemaDefs[propName]
 		if (rep && rep.default !== undefined) {
 			highLevelDefaults[propName] = rep.default
 		}
@@ -109,7 +110,7 @@ export function interpret(typeID, data) {
 
 	// This loop handles the direct properties provided in the `data` object.
 	for (const propName of propKeys) {
-		const rep = info.representations[propName]
+		const rep = info.schemaDefs[propName]
 		if (!rep) continue
 
 		const propValue = rawData[propName]
@@ -208,10 +209,28 @@ export function reconstruct(typeID, rawData) {
 
 	const highLevelData = {}
 
-	// Iterate over the original schema keys to reconstruct complex types correctly.
-	for (const propName of info.originalSchemaKeys) {
-		const rep = info.representations[propName]
-		if (!rep || rep.shared) continue
+	// Helper: check if a key is a sub-property of a flat_array parent (e.g., 'primitiveArray0', 'primitiveArray_count')
+	const isFlatArraySubProp = key => {
+		for (const parentName of Object.keys(info.schemaDefs)) {
+			const parentRep = info.schemaDefs[parentName]
+			if (parentRep && parentRep.type === 'flat_array' && key.startsWith(parentName)) {
+				const suffix = key.slice(parentName.length)
+				if (/^\d+$/.test(suffix) || suffix === '_count') {
+					return true
+				}
+			}
+		}
+		return false
+	}
+
+	// Iterate over all representation keys (explicit + implicit flat_array parents like formulas_rpnStream).
+	for (const propName of Object.keys(info.schemaDefs)) {
+		const rep = info.schemaDefs[propName]
+		if (!rep) continue
+
+		// Skip sub-properties of flat_array parents (e.g., primitiveArray0, primitive_array_count) -
+		// they are reconstructed as part of their parent flat_array.
+		if (rep.type !== 'flat_array' && isFlatArraySubProp(propName)) continue
 
 		const rawValue = rawData[propName]
 

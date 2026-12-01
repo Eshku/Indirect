@@ -1,8 +1,9 @@
 const { engine } = await import(`@client/Engine.js`)
 const { ecs, assetManager } = engine.getManagers()
 
+import { getQuery, getComponentData, isComponentEnabled, markEntityDirty, markComponentDirty } from '@core/systemAPI.js'
+
 const { immunity, tint, visibility, playerTag, position, shieldTag } = ecs.getComponentIDs()
-const { SyncTransforms, SpriteFactorySystem, RenderLayerSystem } = ecs.getSystemIDs()
 
 /**
  * Manages the visual representation of the player's invulnerability shield.
@@ -14,49 +15,45 @@ const { SyncTransforms, SpriteFactorySystem, RenderLayerSystem } = ecs.getSystem
  * The long-term solution for positioning is a proper entity hierarchy system
  * (see Hierarchies.md), but this approach is a clean, data-driven intermediate.
  */
-export class ImmunityVisualSystem {
-	static runsBefore = [SyncTransforms]
 
-	static dependencies = {
-		update: {
-			reads: [playerTag, immunity, position, visibility],
-			writes: [tint, position, visibility],
-		},
-	}
 
-	init() {
-		// Query for the player to read their position and invulnerability state.
-		this.playerQuery = this.getQuery({
-			with: [playerTag, immunity, position],
-		})
 
-		// Query for the shield entity to write to its position and tint.
-		this.shieldQuery = this.getQuery({
-			with: [shieldTag, tint, position, visibility],
-		})
-	}
+const playerQuery = getQuery({
+	with: [playerTag, immunity, position],
+})
 
-	update({ deltaTime }) {
-		const playerChunkIds = this.playerQuery.getChunks()
-		const shieldChunkIds = this.shieldQuery.getChunks()
+// Query for the shield entity to write to its position and tint.
+const shieldQuery = getQuery({
+	with: [shieldTag, tint, position, visibility],
+})
+
+ecs.registerTask({
+	name: 'ImmunityVisual',
+	frequency: 'pre-render',
+	type: 'main_thread',
+	reads: [playerTag, immunity, position, visibility],
+	writes: [tint, position, visibility],
+	function: ({ deltaTime }) => {
+		const playerChunkIds = playerQuery.getChunks()
+		const shieldChunkIds = shieldQuery.getChunks()
 		// This system assumes a single player and a single shield entity exist.
 		if (playerChunkIds.length === 0 || shieldChunkIds.length === 0) return
 
 		const playerChunkId = playerChunkIds[0]
 		const shieldChunkId = shieldChunkIds[0]
 
-		const isImmune = this.isComponentEnabled(playerChunkId, 0, immunity)
+		const isImmune = isComponentEnabled(playerChunkId, 0, immunity)
 
-		const shieldPositions = this.getComponentData(shieldChunkId, position)
-		const shieldTints = this.getComponentData(shieldChunkId, tint)
-		const shieldVisibilities = this.getComponentData(shieldChunkId, visibility)
+		const shieldPositions = getComponentData(shieldChunkId, position)
+		const shieldTints = getComponentData(shieldChunkId, tint)
+		const shieldVisibilities = getComponentData(shieldChunkId, visibility)
 
 		let targetAlpha = 0.0
 		let targetVisibility = 0
 
 		if (isImmune) {
-			const immunities = this.getComponentData(playerChunkId, immunity)
-			const playerPositions = this.getComponentData(playerChunkId, position)
+			const immunities = getComponentData(playerChunkId, immunity)
+			const playerPositions = getComponentData(playerChunkId, position)
 
 			// Sync shield position with player position.
 			shieldPositions.x[0] = playerPositions.x[0]
@@ -68,11 +65,11 @@ export class ImmunityVisualSystem {
 		}
 
 		shieldTints.a[0] = targetAlpha
-		this.markEntityDirty(shieldChunkId, 0, tint)
-		this.markComponentDirty(shieldChunkId, tint)
+		markEntityDirty(shieldChunkId, 0, tint)
+		markComponentDirty(shieldChunkId, tint)
 
 		shieldVisibilities.isVisible[0] = targetVisibility
-		this.markEntityDirty(shieldChunkId, 0, visibility)
-		this.markComponentDirty(shieldChunkId, visibility)
-	}
-}
+		markEntityDirty(shieldChunkId, 0, visibility)
+		markComponentDirty(shieldChunkId, visibility)
+	},
+})

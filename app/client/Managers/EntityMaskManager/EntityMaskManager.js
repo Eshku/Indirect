@@ -1,6 +1,7 @@
 import { entityStore, MAX_CHUNKS, MASK_PARTS } from '../EntityManager/EntityManager.js'
+import { computeResizeCapacity } from '../../Core/ResizeStrategy.js'
 const { archetypeMatches } = await import(`../../Core/ArchetypeMatcher.js`)
-import { radixSort } from '../../Core/Algorithms/RadixSorter.js'
+import { radixSort3x64 } from '../../Core/Algorithms/RadixSorter/specialized.js'
 const { getConstantsForProperty } = await import(`@managers/ComponentManager/ComponentConstants.js`)
 
 /* Turns O(N) problems into O(K) problems (where K is the count of relevant entities). */
@@ -15,17 +16,7 @@ const { getConstantsForProperty } = await import(`@managers/ComponentManager/Com
 //! Make part of query as enabled:[componentID]? but then who "turns off the lights?" check each time we disable? nah.
 //! so many fun things could be applied only for entity-level iterations, yet they do not allow chunk-level optimizations.
 
-
-
-
-
-
-
-
-
-
-
-//! THIS SHOULD NOT USE ALLOCATING getEntityLocation method!
+// wtf was I even talking about there?
 
 export class EntityMaskManager {
 	async init(engine) {
@@ -65,17 +56,17 @@ export class EntityMaskManager {
 			const def = this.maskDefinitions[name]
 			const maskId = this.createMask(name, def.rule)
 
-			// --- NEW: Handle declarative enableable/trackable masks ---
+			// --- Handle declarative enableable/trackable masks ---
 			if (def.isEnableableFor !== undefined) {
 				this.componentToEnableMaskId.set(def.isEnableableFor, maskId)
 			}
 
-			// --- REFACTORED: Handle automatic mask binding on value change ---
+			// --- Handle automatic mask binding on value change ---
 			if (def.autoMaskOnValue) {
 				const { component, property } = def.autoMaskOnValue
 				let { value } = def.autoMaskOnValue
 
-				// --- NEW: Auto-derive value if not provided ---
+				// --- Auto-derive value if not provided ---
 				if (value === undefined) {
 					// Convention: mask name 'isSpawning' -> enum key 'SPAWNING'
 					const enumKey = name.startsWith('is') ? name.substring(2).toUpperCase() : name.toUpperCase()
@@ -83,7 +74,9 @@ export class EntityMaskManager {
 					if (constants && constants[enumKey] !== undefined) {
 						value = constants[enumKey]
 					} else {
-						console.warn(`[EntityMaskManager] Could not auto-derive value for autoMaskOnValue on mask "${name}". No constant found for key "${enumKey}".`)
+						console.warn(
+							`[EntityMaskManager] Could not auto-derive value for autoMaskOnValue on mask "${name}". No constant found for key "${enumKey}".`,
+						)
 						continue // Skip adding to the binding map
 					}
 				}
@@ -103,7 +96,7 @@ export class EntityMaskManager {
 
 	_resizeBatchMoveArrays(requiredCapacity) {
 		const oldCapacity = this._batchMoveCapacity
-		const newCapacity = Math.max(oldCapacity * 2, requiredCapacity)
+		const newCapacity = computeResizeCapacity(requiredCapacity)
 		console.warn(`[EntityMaskManager] Resizing batch move arrays from ${oldCapacity} to ${newCapacity}.`)
 		this._batchMoveCapacity = newCapacity
 
@@ -123,10 +116,6 @@ export class EntityMaskManager {
 		this._tempBatchMoveOldIndices = new Uint32Array(newCapacity)
 		this._tempBatchMoveNewIndices = new Uint32Array(newCapacity)
 	}
-
-	// =================================================================
-	// PUBLIC API - HIGH LEVEL HELPERS
-	// =================================================================
 
 	getEnabledMask(componentTypeId) {
 		// Mask must have been registered at startup.
@@ -163,10 +152,6 @@ export class EntityMaskManager {
 		// TypeError, which is the desired behavior.
 		return this.getIndicesFromMask(maskId, chunkId, outBuffer)
 	}
-
-	// =================================================================
-	// PUBLIC API - GENERIC (for advanced use)
-	// =================================================================
 
 	/**
 	 * Retrieves read-only information about a mask set.
@@ -225,9 +210,18 @@ export class EntityMaskManager {
 	}
 
 	setBitById(maskSetId, entityId) {
-		const location = this.entityManager.getEntityLocation(entityId)
+		const chunkId = this.entityManager.getEntityChunkId(entityId)
+		const indexInChunk = this.entityManager.getEntityIndexInChunk(entityId)
+		const maskSet = this.maskSets[maskSetId]
+		const mask = maskSet.masksByChunk[chunkId]
+		// If `mask` is undefined, it means this mask was not allocated for this chunk.
+		// This is a developer error, either because the allocation rule is wrong, or a stale
+		// chunkId is being used. The following line will intentionally throw a TypeError,
+		// which is the desired behavior to catch such errors. A silent failure would hide bugs.
 
-		this.setBit(maskSetId, location.chunkId, location.indexInChunk)
+		const wordIndex = indexInChunk >>> 5
+		const bitInWord = 1 << (indexInChunk & 31)
+		Atomics.or(mask, wordIndex, bitInWord)
 	}
 
 	clearBit(maskSetId, chunkId, indexInChunk) {
@@ -244,9 +238,18 @@ export class EntityMaskManager {
 	}
 
 	clearBitById(maskSetId, entityId) {
-		const location = this.entityManager.getEntityLocation(entityId)
+		const chunkId = this.entityManager.getEntityChunkId(entityId)
+		const indexInChunk = this.entityManager.getEntityIndexInChunk(entityId)
+		const maskSet = this.maskSets[maskSetId]
+		const mask = maskSet.masksByChunk[chunkId]
+		// If `mask` is undefined, it means this mask was not allocated for this chunk.
+		// This is a developer error, either because the allocation rule is wrong, or a stale
+		// chunkId is being used. The following line will intentionally throw a TypeError,
+		// which is the desired behavior to catch such errors. A silent failure would hide bugs.
 
-		this.clearBit(maskSetId, location.chunkId, location.indexInChunk)
+		const wordIndex = indexInChunk >>> 5
+		const bitInWord = 1 << (indexInChunk & 31)
+		Atomics.and(mask, wordIndex, ~bitInWord)
 	}
 
 	isBitSet(maskSetId, chunkId, indexInChunk) {
@@ -308,10 +311,6 @@ export class EntityMaskManager {
 		return this.isBitSet(maskId, chunkId, indexInChunk)
 	}
 
-	// =================================================================
-	// INTERNAL & LIFECYCLE METHODS
-	// =================================================================
-
 	/**
 	 * Resets the BitmaskManager's internal state. Primarily used for test isolation.
 	 * This will clear all registered mask sets.
@@ -338,7 +337,6 @@ export class EntityMaskManager {
 		if (ruleDef.with) {
 			rule.with = new BigUint64Array(MASK_PARTS)
 			for (const id of ruleDef.with) {
-
 				const partIndex = Math.floor(id / 64)
 				rule.with[partIndex] |= 1n << BigInt(id % 64)
 			}
@@ -430,17 +428,13 @@ export class EntityMaskManager {
 		}
 
 		// 2. Radix sort all scratch arrays based on the composite sort key.
-		radixSort(
+		radixSort3x64(
 			this._batchMoveSortKeys.subarray(0, count),
 			this._batchMoveOldIndices.subarray(0, count),
 			this._batchMoveNewIndices.subarray(0, count),
-			null,
-			null,
 			this._tempBatchMoveSortKeys.subarray(0, count),
 			this._tempBatchMoveOldIndices.subarray(0, count),
 			this._tempBatchMoveNewIndices.subarray(0, count),
-			null,
-			null,
 		)
 
 		// 3. Iterate through the sorted arrays and process one chunk-pair-batch at a time.

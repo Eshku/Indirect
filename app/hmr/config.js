@@ -27,7 +27,7 @@ module.exports = {
 
 	// 0. We catch HMR singal and store it as part of game loop \ scheduler.
 	// 1. At the end of a frame after "natural" command buffer trigger we pause the loop - workers are sleeping, no jobs are being done.
-	// 2. system.destroy will be called => we might need to call command buffer again (even if should be redundent, better safe.)
+	// 2. system.destroy will be called => we might need to call command buffer again (even if redundent, better safe.)
 	// 3. pause game loop.
 	// 4. replace module
 	// 5. completely delete all workers data.
@@ -48,7 +48,7 @@ module.exports = {
 	// Watched by the external `dev-launcher.js`.
 	mainProcessPaths: [
 		path.join(root, 'app.js'),
-		path.join(root, 'appConfig.js'),
+		path.join(root, 'electronConfig.js'),
 		path.join(root, 'electron'),
 		// Watch the HMR files themselves for changes.
 		path.join(root, 'hmr', 'supervisor.js'),

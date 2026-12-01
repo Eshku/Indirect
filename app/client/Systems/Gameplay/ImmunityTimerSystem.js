@@ -1,46 +1,55 @@
 const { engine } = await import(`@client/Engine.js`)
 const { ecs } = engine.getManagers()
 
+import {
+	getQuery,
+	getComponentData,
+	getEntities,
+	createScratchBuffer,
+	getEnabled,
+	disableComponent,
+} from '@core/systemAPI.js'
+
 const { immunity } = ecs.getComponentIDs()
 
 /**
- * Ticks down the timer for active 'immunity' effects and disables them when they expire.
- * This separates the timing logic from any visual effects associated with immunity.
+ * Ticks down the timer for active 'immunity' effects and disables them when they
+ * expire. Separates timing logic from any visual effects associated with immunity.
  */
-export class ImmunityTimerSystem {
-	static dependencies = {
-		update: {
-			reads: [immunity],
-			writes: [immunity],
-		},
-	}
 
-	init() {
-		this.query = this.getQuery({
-			with: [immunity],
-		})
-		this.scratchBuffer = this.createScratchBuffer()
-	}
 
-	update({ deltaTime }) {
-		const chunkIds = this.query.getChunks()
+
+const query = getQuery({
+	with: [immunity],
+})
+// -- scratch --
+let scratchBuffer = createScratchBuffer()
+
+ecs.registerTask({
+	name: 'ImmunityTimer',
+	frequency: 'logic',
+	type: 'main_thread',
+	reads: [immunity],
+	writes: [immunity],
+	function: ({ deltaTime }) => {
+		const chunkIds = query.getChunks()
 		for (let i = 0; i < chunkIds.length; i++) {
 			const chunkId = chunkIds[i]
-			const immunities = this.getComponentData(chunkId, immunity)
-			const entities = this.getEntities(chunkId)
+			const immunities = getComponentData(chunkId, immunity)
+			getEntities(chunkId) // kept for parity with the original loop
 
-			const enabledCount = this.getEnabled(chunkId, immunity, this.scratchBuffer)
+			const enabledCount = getEnabled(chunkId, immunity, scratchBuffer)
 
 			for (let j = 0; j < enabledCount; j++) {
-				const indexInChunk = this.scratchBuffer[j]
+				const indexInChunk = scratchBuffer[j]
 
 				const newTime = Math.max(0, immunities.timer[indexInChunk] - deltaTime)
 				immunities.timer[indexInChunk] = newTime
 
 				if (newTime <= 0) {
-					this.disableComponent(chunkId, indexInChunk, immunity)
+					disableComponent(chunkId, indexInChunk, immunity)
 				}
 			}
 		}
-	}
-}
+	},
+})

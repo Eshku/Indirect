@@ -14,11 +14,17 @@ export const OpCodes = Object.freeze({
 		// Silent structural changes
 	ADD_COMPONENT_SILENT: 18,
 	ADD_COMPONENTS_SILENT: 19,
+	REMOVE_COMPONENT_SILENT: 24,
+	REMOVE_COMPONENTS_SILENT: 25,
+	BULK_REMOVE_COMPONENTS_SILENT: 26,
+	DESTROY_ENTITY_SILENT: 27,
 
 	// --- Data-Only Changes (Phase: MODIFY) ---
 	SET_COMPONENTS: 21,
 	SET_COMPONENTS_SILENT: 22, // for silent SoA updates
 	SET_ENTITIES: 23, // for bulk-resetting pooled entities
+	SET_ENTITIES_SILENT: 28,
+	BULK_ADD_COMPONENTS_SILENT: 29,
 
 	// --- Creation (Phase: CREATE) ---
 	INSTANTIATE: 31,

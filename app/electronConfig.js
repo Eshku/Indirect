@@ -1,6 +1,6 @@
 const { app } = require('electron')
 
-function initAppConfig() {
+function initElectronConfig() {
 	// app.commandLine.appendSwitch('disable-frame-rate-limit'); // Disables VSync, can cause wobbly sprites if not handled well.
 	app.commandLine.appendSwitch('enable-features', 'SharedArrayBuffer')
 	app.commandLine.appendSwitch('enable-unsafe-webgpu')
@@ -13,7 +13,7 @@ function initAppConfig() {
 	// This adds a `window.gc()` function. Use with caution.
 	app.commandLine.appendSwitch('js-flags', '--expose-gc')
 
-	process.env['ELECTRON_DISABLE_SECURITY_WARNINGS'] = false
+	process.env['ELECTRON_DISABLE_SECURITY_WARNINGS'] = true
 }
 
-module.exports = { initAppConfig }
+module.exports = { initElectronConfig }

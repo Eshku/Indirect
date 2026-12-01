@@ -1,8 +1,17 @@
 const { engine } = await import(`@client/Engine.js`)
 const { ecs } = engine.getManagers()
 
+import {
+	getQuery,
+	getComponentData,
+	createScratchBuffer,
+	getEnabled,
+	disableComponent,
+	markEntityDirty,
+	markComponentDirty,
+} from '@core/systemAPI.js'
+
 const { hitFlash, tint } = ecs.getComponentIDs()
-const { SyncTransforms } = ecs.getSystemIDs()
 
 /**
  * A self-contained system that manages the "hit flash" visual effect.
@@ -12,37 +21,33 @@ const { SyncTransforms } = ecs.getSystemIDs()
  * 2. Applying a red tint based on the timer's progress.
  * 3. Resetting the tint to white and disabling the `hitFlash` component upon completion.
  */
-export class HitFlashSystem {
-	static runsBefore = [SyncTransforms] // Must run before the tint is rendered.
 
-	static dependencies = {
-		update: {
-			reads: [hitFlash], // Reads timer and duration.
-			writes: [tint],    // Writes to tint for the effect and the reset.
-		},
-	}
 
-	init() {
-		// Query for entities that have the necessary components for the effect.
-		this.query = this.getQuery({
-			with: [hitFlash, tint],
-		})
-		this.scratchBuffer = this.createScratchBuffer()
-	}
 
-	update({ deltaTime }) {
-		const chunkIds = this.query.getChunks()
+const query = getQuery({
+	with: [hitFlash, tint],
+})
+let scratchBuffer = createScratchBuffer()
+
+ecs.registerTask({
+	name: 'HitFlash',
+	frequency: 'pre-render',
+	type: 'main_thread',
+	reads: [hitFlash],
+	writes: [tint],
+	function: ({ deltaTime }) => {
+		const chunkIds = query.getChunks()
 		for (let i = 0; i < chunkIds.length; i++) {
 			const chunkId = chunkIds[i]
-			const flashes = this.getComponentData(chunkId, hitFlash)
-			const tints = this.getComponentData(chunkId, tint)
+			const flashes = getComponentData(chunkId, hitFlash)
+			const tints = getComponentData(chunkId, tint)
 			let wasChunkModified = false
 
 			// Get only the entities where the hitFlash component is currently enabled.
-			const enabledCount = this.getEnabled(chunkId, hitFlash, this.scratchBuffer)
+			const enabledCount = getEnabled(chunkId, hitFlash, scratchBuffer)
 
 			for (let j = 0; j < enabledCount; j++) {
-				const indexInChunk = this.scratchBuffer[j]
+				const indexInChunk = scratchBuffer[j]
 
 				// 1. Tick down the timer.
 				const newTime = Math.max(0, flashes.timer[indexInChunk] - deltaTime)
@@ -50,14 +55,14 @@ export class HitFlashSystem {
 
 				if (newTime <= 0) {
 					// 2. Effect has expired. Reset tint and disable the component.
-					this.disableComponent(chunkId, indexInChunk, hitFlash)
+					disableComponent(chunkId, indexInChunk, hitFlash)
 
 					// Only reset if it's not already white to avoid redundant writes.
 					if (tints.g[indexInChunk] < 1.0 || tints.b[indexInChunk] < 1.0) {
 						tints.r[indexInChunk] = 1.0
 						tints.g[indexInChunk] = 1.0
 						tints.b[indexInChunk] = 1.0
-						this.markEntityDirty(chunkId, indexInChunk, tint)
+						markEntityDirty(chunkId, indexInChunk, tint)
 						wasChunkModified = true
 					}
 				} else {
@@ -67,12 +72,12 @@ export class HitFlashSystem {
 					tints.r[indexInChunk] = 1.0
 					tints.g[indexInChunk] = 1.0 - progress
 					tints.b[indexInChunk] = 1.0 - progress
-					this.markEntityDirty(chunkId, indexInChunk, tint)
+					markEntityDirty(chunkId, indexInChunk, tint)
 					wasChunkModified = true
 				}
 			}
 
-			if (wasChunkModified) this.markComponentDirty(chunkId, tint)
+			if (wasChunkModified) markComponentDirty(chunkId, tint)
 		}
-	}
-}
+	},
+})

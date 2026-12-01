@@ -59,7 +59,7 @@
 		{
 			"action": "Input InspectEntity",
 			"type": "combination",
-			"input": ["ControlLeft", "mouse0"],
+			"input": ["ControlLeft", "mouse2"],
 			"displayName": "Inspect Entity"
 		},
 		{

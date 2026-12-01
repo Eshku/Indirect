@@ -15,14 +15,13 @@ Experimental, constantly changing. Expect breaking changes and bugs.
 ## Potential future improvements:
 
 - Thread safe everything that could \ should be thread safe.
-- Dynamic \ packed arrays.
+- Parallelize more stuffs.
 - Priority Queue
-- Serialization/Deserialization
-- Allow to redefine default execution order within systems.
+- GPU compute tasks.
 - HMR
 - Demo and proper documentation
+- Maybe a little bit nicer DX at some point.
 - Pray [proposal-structs](https://github.com/tc39/proposal-structs) is implemented.
-- Port core to wasm \ cpp.
 
 ## Vision & Principles
 
@@ -44,9 +43,9 @@ Long-term vision is to build a high-performance, **data-oriented**, and **parall
 ## Architecture
 
 - **Entity**: ID representing a game object.
-- **Component**: Schema defining data layout for entities, within systems used as ID.
+- **Component**: Schema defining data layout for entities, within systems used as TypeID.
 - **Archetype**: All entities with same set of components belong to same archetype.
-- **[System](app/client/Systems)**: Class containing game logic that operates on entities.
+- **[System](app/client/Systems)**: Module containing one or more **tasks** (registered via `ecs.registerTask`).
 - **[Kernel](app/client/Kernels)**: Pure function containing logic designed to be run in parallel on worker threads.
 - **[Manager](app/client/Managers)**: A class that owns a resource and provides an API to interact with it.
 
@@ -88,9 +87,11 @@ export const name = {
 - **`flat_array`**: For fixed-size collections of simple data.
 - **Tag Components**: An empty schema `{}` that serves only as a marker for queries.
 
+**[Systems](app/client/Systems):** - bundles of tasks and related data or whatever else developer wants to define as a system.
+
 ### Queries
 
-Systems use queries to find and iterate over groups of entities that possess a specific set of components.
+Used to find and iterate over groups of entities that possess a specific set of components.
 
 **Query Types:**
 
@@ -108,17 +109,21 @@ Systems use queries to find and iterate over groups of entities that possess a s
 
 **Querying for Entities**
 
-A system has access to helper methods for interacting with chunks, such as `getChunkSize`, `getEntities`, and `getComponentData`.
+Queries are created at module scope via `getQuery` from `@core/systemAPI.js`. Task functions import the helpers they need:
 
 ```javascript
-const enemyChunkIds = this.enemyQuery.getChunks()
+import { getQuery, getComponentData, getChunkSize, getEntities } from '@core/systemAPI.js'
+
+const enemyQuery = getQuery({ with: [position, movementIntent] })
+
+const enemyChunkIds = enemyQuery.getChunks()
 
 for (let i = 0; i < enemyChunkIds.length; i++) {
 	const chunkId = enemyChunkIds[i]
 	// Get typed array access to component data for this chunk.
-	const enemyPositions = this.getComponentData(chunkId, position)
-	const enemyIntents = this.getComponentData(chunkId, movementIntent)
-	const chunkSize = this.getChunkSize(chunkId)
+	const enemyPositions = getComponentData(chunkId, position)
+	const enemyIntents = getComponentData(chunkId, movementIntent)
+	const chunkSize = getChunkSize(chunkId)
 
 	for (let j = 0; j < chunkSize; j++) {
 		// Directly read from and write to component data arrays.
@@ -128,205 +133,143 @@ for (let i = 0; i < enemyChunkIds.length; i++) {
 }
 ```
 
-For a complete list of available methods, see `Query.js`.
+For a complete list of available methods, see `Query.js` and `@core/systemAPI.js`.
 
-### Parallelism: A Kernel-Based Job Scheduler
+### Parallelism: Tasks and Kernels
 
-Engine uses a hybrid parallel job scheduler that separates main-thread **orchestration** (in a System) from parallel **execution** (in a Kernel).
+Engine uses a task-based parallel job scheduler. All work is defined as **Tasks**, registered via `ecs.registerTask()`.
 
-- **System Class (`.js`):** Lives on main thread. It defines queries and uses a `JobWriter` to schedule jobs for a frame.
-- **Kernel Module (`/app/client/Kernels/*.js`):** A plain JavaScript module containing a pure "kernel" function that executes on a worker in parallel.
+- **Task**: An atomic unit of work. One of three types:
+  - `main_thread` — runs on the main thread once per frequency tick.
+  - `partitioner` — runs on the main thread during a pre-pass and emits parallel kernel jobs.
+  - `kernel` — parallel tasks - thread safe tasks, which can be executed on any thread.
+- **Kernel Module** (`/app/client/Kernels/*.js`): A plain JavaScript module containing a pure kernel function.
 
-**System Lifecycle & API:**
+**Task Definition:**
 
-System methods are executed in a specific, guaranteed order. An `async init()` method is preferred over a `constructor` for setup logic, as it runs after the System API is injected.
+Init group - runs first on engine startup.
 
-- **`init()`**: (Optional) `async` method for one-time setup. A system has access to its API here.
-- **`update(frameContext)`**: (Optional) Runs on **main thread**. For logic that cannot be parallelized.
-- **`schedule(jobWriter, frameContext)`**: (Optional) Runs on **main thread** to schedule jobs using the provided `JobWriter` API. This method defines the work to be done.
-- **`process(frameContext)`**: (Optional) Runs on **main thread** after all other jobs for this system are complete. It's a finalizer.
-- **`destroy()`**: (Optional) `async` method for cleanup.
-
-**Execution Order:**
-
-1.  **Job Creation**: method of all active systems is called on the main thread. It uses a `JobWriter` to populate a shared job buffer. This step only _defines_ the work.
-2.  **`update()`**: method of systems runs on the main thread. It is used for any logic that must run sequentially before parallel kernels begin.
-3.  **Kernel Execution**: Kernel jobs created during job creation phase are now executed in parallel across worker threads.
-4.  **`process()`**: method runs on the main thread after all of a system's `update()` and kernel jobs have finished.
-
-**Declaring Dependencies:**
-
-System declares its data access patterns and dependencies in a `static dependencies` object. The key for each entry must match the kernel function's name.
-
-- **`reads`/`writes`**: An array of component Type IDs. Informs scheduler about data access to prevent race conditions.
-- **`context`**: A plain object containing static data passed to a kernel.
-- To define execution order _between systems_, a class can declare `static runsAfter = [OtherSystemID]`.
-
-**System & Kernel Example:**
-
-**1. Kernel (`/app/client/Kernels/`)**
-
-Kernel is a function that runs on a worker, receiving all its data via arguments. Frame-specific data is available on `self.frameContext`, and thread-safe helpers are on the global `parallel` object.
-
-```javascript
-/**
- * A "kernel" function which runs in parallel on worker threads.
- * @param {number} chunkId - The chunkId to process, passed from the job definition.
- * @param {object} systemContext - Read-only data from system's static dependencies `context` block.
- * @param {object} kernelContext - Thread-local helpers, like getScratchBuffer.
- */
-export function heavyCpuWork(chunkId, systemContext, kernelContext) {
-	// System-specific static data is passed in.
-	const { position, velocity } = systemContext
-
-	// Get direct access to component data arrays for the chunk.
-	const positions = self.kernel.getComponentData(chunkId, position)
-	const velocities = self.kernel.getComponentData(chunkId, velocity)
-	const chunkSize = self.kernel.getChunkSize(chunkId)
-
-	// Iterate over all entities in the chunk.
-	for (let i = 0; i < chunkSize; i++) {
-		let x = positions.x[i]
-		let y = velocities.y[i]
-
-		// do something heavy here
-	}
-}
+```js
+ecs.registerTask({
+	name: 'EnemyAI Init',
+	frequency: 'init',
+	type: 'main_thread',
+	function: () => {},
+})
 ```
 
-**2. System (`/app/client/Systems/`)**
+Main thread-only task - logic group runs on fixed timestep (logic group).
 
-The System class orchestrates work from the main thread.
+```js
+ecs.registerTask({
+	name: 'EnemyAI',
+	frequency: 'logic',
+	type: 'main_thread',
+	reads: [position, aiParameters],
+	writes: movementIntent, // array wrapper optional for single item.
+	function: ({ frameCounter }) => {},
+})
+```
 
-```javascript
-const { engine } = await import(`@client/Engine.js`)
-const { ecs } = engine.getManagers()
+Parallel tasks.
 
-// Get numeric IDs for components and kernels at initialization.
+```js
+// Kernel functions live in /app/client/Kernels/*.js and are resolved by numeric ID.
+const { moveEnemiesKernel } = ecs.getKernelIDs()
+
+// Component IDs used in reads/writes declarations.
 const { position, velocity } = ecs.getComponentIDs()
-const { heavyCpuWork } = ecs.getKernelIDs()
 
-export class ParallelSystem {
-	// Declare all data access and execution dependencies statically.
-	static dependencies = {
-		// The key 'heavyCpuWork' must match the kernel function name.
-		heavyCpuWork: {
-			reads: [velocity],
-			writes: [position],
-			// Pass component IDs to the kernel's `systemContext`.
-			context: { position, velocity },
-		},
-	}
+const query = getQuery({ with: [position, velocity] })
 
-	init() {
-		this.query = this.getQuery({ with: [position, velocity] })
-	}
-
-	// Runs on the main thread to schedule concurrent jobs for the frame.
-	schedule(jobWriter, frameContext) {
-		// Runs heavyCpuWork function for every chunk in this.query in parallel.
-		jobWriter.scheduleForEachChunk(this.query, heavyCpuWork)
-	}
-}
-```
-
-### System API
-
-All structural changes to entities (creation, deletion, adding/removing components) are deferred using an `EntityCommandBuffer`.
-
-A set of common methods are injected into every system instance. These provide direct access to the command buffer and the payload compiler.
-
-- **`compile()`**: Creates a reusable, low-level binary payload from a high-level source (like a component object or prefab name). This is the "Compile" step.
-- **`instantiate()`**: Queues the creation of one or more entities from a compiled payload. This is the "Command" step.
-- **`addComponent()` / `addComponents()`**: Queues the addition of one or more components to an entity, using a compiled payload.
-- **`setComponent()` / `setComponents()`**: Queues a change to an entity's component data, using a compiled payload.
-- **`removeComponent()` / `removeComponents()`**: Queues removal of components.
-- **`destroyEntity()`**: Queues an entity to be destroyed.
-- **`getQuery()`**: Retrieves a cached query.
-
-#### Workflow in Practice
-
-Core idea is to perform the expensive work of interpreting and laying out data **once** during initialization, and then reuse that compiled "template" during execution.
-
-**1. "Compile" Payloads in `init()`**
-
-In a system's `init()` method, call `this.compile()` to create and store payload templates for any entities you'll need to work with.
-
-```javascript
-// In a system's init() method:
-
-// Compile a payload from a component object.
-// This creates a template for a projectile with default position and velocity.
-this.projectilePayload = this.compile({
-	position: { x: 0, y: 0 },
-	velocity: { x: 0, y: 0 },
-	projectileTag: {},
+// 1. Kernel task: pure per-chunk work; thread-safe, can run on any thread.
+const MoveEntitiesKernel = ecs.registerTask({
+	name: 'MoveEntitiesKernel',
+	frequency: 'logic', // 'init' | 'logic' | 'pre-render' | 'render' | <number>
+	type: 'kernel',
+	kernel: moveEnemiesKernel,
+	reads: [velocity],
+	writes: [position],
 })
 
-// Compile a payload from a prefab name, with overrides.
-this.bossPayload = this.compile('enemy_base', {
-	overrides: {
-		health: { value: 1000, max: 1000 },
-		scale: { x: 2, y: 2 },
+// 2. Partitioner: runs on the main thread in a pre-pass and emits one kernel job per chunk.
+
+// Scheduler needs to know all jobs before execution of individual group.
+const PARTITION_TASK = ecs.registerTask({
+	name: 'Partition',
+	frequency: 'logic',
+	type: 'partitioner',
+	function: writer => {
+		// Schedule one kernel job per matching chunk.
+		writer.scheduleQuery(query, MoveEntitiesKernel)
 	},
 })
 ```
 
-**2. "Command" Structural Changes in `update()` / `schedule()`**
+- `frequency` is **per-task**: `'init'` (once pre-loop), `'logic'` (fixed timestep), `'pre-render'`, `'render'`, or a number (N executions/sec).
+- `reads`/`writes` declare component access; the scheduler derives data-flow dependencies automatically at the task level.
+- Explicit ordering between tasks is declared in the `taskOrdering` manifest in `systemConfig.js` (chains of task names).
+- Tasks self-register at import time. Only files listed in `systemConfig.systemSchedule` are imported.
 
-In system's logic methods, use the pre-compiled payloads to issue commands.
+**Kernel Function:**
 
-```javascript
-// In a system's update() method:
+```js
+export function moveEnemiesKernel(chunkId, taskContext, kernelContext) {
+	// `position` and `velocity` are module-scoped component IDs (from `ecs.getComponentIDs()`).
+	// `self.kernel` is the global `Kernel` instance available to kernels on any thread.
+	const positions = self.kernel.getComponentData(chunkId, position)
+	const velocities = self.kernel.getComponentData(chunkId, velocity)
+	const chunkSize = self.kernel.getChunkSize(chunkId)
 
-// --- Example 1: Creating a new entity ---
-
-// Mutate the payload's buffers with runtime data.
-this.projectilePayload.buffers.position.x[0] = this.player.x
-this.projectilePayload.buffers.position.y[0] = this.player.y
-this.projectilePayload.buffers.velocity.x[0] = this.player.directionX * 100
-
-// Issue the command to instantiate one entity from the payload.
-this.instantiate(this.projectilePayload)
-
-// --- Example 2: Modifying an existing entity ---
-
-// Let's give an enemy a temporary "empowered" status.
-// First, compile the payload for the component to add (can also be done in init).
-const empoweredPayload = this.compile({ empowered: { duration: 10 } })
-
-// Issue the command to add the component to a specific entity.
-this.addComponent(enemyId, empoweredPayload)
+	for (let i = 0; i < chunkSize; i++) {
+		positions.x[i] += velocities.x[i]
+		positions.y[i] += velocities.y[i]
+	}
+}
 ```
+
+**System API** (task functions import these directly from `@core/systemAPI.js`):
+
+All structural changes to entities (creation, deletion, adding/removing components) are deferred using an `EntityCommandBuffer`. Named helpers:
+
+- **`compile()`**: Creates a reusable binary payload from a object or prefab.
+- **`instantiate()`**: Queues creation of entities from a compiled payload.
+- **`addComponent()` / `setComponents()` / `removeComponent()` / `destroyEntity()`**: Command-buffer mutations.
+- **`getQuery()`**: Retrieves a cached query.
+- Mask/dirty helpers: `markComponentDirty`, `markEntityDirty`, `getDirty`, `getMaskId`, etc.
+
+`flush()` is TEST/DEBUG ONLY — real tasks rely on the Scheduler's per-group command-buffer barrier.
 
 ### Frame Lifecycle & Deferred Commands
 
-Engine executes systems in distinct groups within a single frame, each with a specific purpose and timing. A system's `frequency` in `systemConfig.js` determines which group it belongs to.
+Engine executes tasks in distinct groups within a single frame, each with a specific purpose and timing. A task's `frequency` in its `registerTask` call determines which group it belongs to.
 
 The frame lifecycle proceeds in this fixed order:
 
-1.  **Input Group (`frequency: 'input'`)**
-    - **When:** Runs once at the very beginning of the frame.
-    - **Context:** Receives a variable `deltaTime` based on the actual time since the last frame.
-    - **Purpose:** Ideal for low-latency input processing that needs to happen before any game logic.
-
-2.  **Logic Group (`frequency: 'logic'`)**
+1.  **Logic Group (`frequency: 'logic'`)**
     - **When:** Runs on a fixed, deterministic timestep (e.g., 60 times per second), independent of the frame rate. If the game lags, this group may run multiple times in a single frame to catch up.
     - **Context:** Receives a constant `deltaTime` (e.g., `1/60`).
     - **Purpose:** All core gameplay logic (physics, AI, state changes) should be here to ensure deterministic and frame-rate-independent behavior.
-    3.  **Timed Groups (`frequency: <number>`)**
+
+2.  **Timed Groups (`frequency: <number>`)**
     - **When:** Runs on a timer (e.g., `frequency: 10` runs 10 times per second).
     - **Context:** Receives a variable `deltaTime`.
     - **Purpose:** For infrequent logic that doesn't need to run every frame.
 
-3.  **Visuals Group (`frequency: 'visuals'`)**
-    - **When:** Runs once at the end of the frame, just before rendering.
+3.  **Pre-Render Group (`frequency: 'pre-render'`)**
+    - **When:** Runs once per frame, just before rendering.
     - **Context:** Receives a variable `deltaTime` and an `alpha` value (0.0 to 1.0) for interpolating between logic ticks, ensuring smooth motion.
-    - **Purpose:** For any logic tied to rendering, such as camera movement, animations, and synchronizing game state to visual representations.
+    - **Purpose:** ECS systems that prepare render data (transforms, sprite factories, camera culling).
+
+4.  **Render Group (`frequency: 'render'`)**
+    - **When:** Runs once per frame, after pre-render.
+    - **Purpose:** GPU submission.
+
+Post-render and custom groups - not yet implemented.
 
 #### Command Buffer Execution Point
 
-All deferred commands recorded by systems (e.g., `instantiate`, `addComponent`, `destroyEntity`) are executed automatically in a single batch **between the Logic Group and the Visuals Group**. This ensures that all structural changes from gameplay logic are completed before any rendering-related systems run.
+All deferred commands recorded by tasks (e.g., `instantiate`, `addComponent`, `destroyEntity`) are executed automatically in a single batch **between the Logic Group and the Pre-Render Group**. This ensures that all structural changes from gameplay logic are completed before any rendering-related systems run.
 
 ### Prefab Definitions
 
@@ -355,7 +298,7 @@ const { position, velocity } = ecs.getComponentIDs()
 const { pathfindingKernel } = ecs.getKernelIDs()
 ```
 
-**Immediate-Mode Commands**
+**Immediate-Mode Commands** - slow path, meant for debug \ testing or anything where performance does not matter. Commands executed right away.
 
 ```javascript
 // Create an entity with components
@@ -368,6 +311,24 @@ ecs.removeComponent(newId, 'Position')
 // Destroy an entity or instantiate a prefab
 ecs.destroyEntity(newId)
 const sword = ecs.instantiate('obsidian_sword')
+```
+
+### Dynamic Component Registration
+
+Components are normally discovered automatically by scanning the `app/client/Components/` folder at startup. You can also register component schemas manually or dynamically at any time after the engine has started:
+
+```javascript
+// Register a single component
+ecs.registerComponent('health', {
+	value: { type: 'f32', default: 100 },
+	max: { type: 'f32', default: 100 },
+})
+
+// Bulk-register several components at once
+ecs.registerComponents([
+	{ name: 'shield', schema: { value: { type: 'f32', default: 50 } } },
+	{ name: 'mana', schema: { current: { type: 'f32', default: 100 } } },
+])
 ```
 
 ## Acknowledgements

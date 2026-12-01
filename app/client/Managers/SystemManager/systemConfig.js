@@ -1,171 +1,187 @@
 /**
- * Centralized configuration for game systems.
- * This module defines which systems are active and their update frequencies.
+ * Centralized configuration for the task architecture.
+ *
+ * ### What this file is
+ * A "system" is a **file** under `app/client/Systems/**` that contains one or more
+ * **tasks** (registered via `ecs.registerTask`). This config lists which system
+ * files are **active** and in what **base order**.
+ *
+ * ### Activation
+ * Only files listed here are imported by the SystemManager. A file present on disk
+ * but absent from this list is **never imported**, so its tasks never register and
+ * never run. This keeps benchmarks/tests safely off unless explicitly enabled, and
+ * lets you enable/disable whole features from this one file.
+ *
+ * ### Ordering
+ * This list's order is the **base execution order**: files are imported top-to-bottom,
+ * and within each file tasks register in source-declaration order. That combined
+ * order (config order x source order) is the deterministic base order consumed by
+ * the TaskDependencyResolver - it replaces fragile filesystem load order.
+ *
+ * This is **not** a hard-dependency mechanism. Hard ordering lives in the
+ * `taskOrdering` manifest below this file; data-flow ordering (reads/writes) is
+ * derived automatically. This list only breaks ties between otherwise-independent
+ * tasks and decides which files load at all.
+ *
+ * ### Frequency
+ * Frequency is **per-task** (declared in each task's registerTask call:
+ * 'init' | 'logic' | 'pre-render' | 'render' | <number>). It is intentionally NOT
+ * duplicated here - the group comments below are cosmetic DX only.
+ *
+ * ### Adding a system
+ * Add its file name to this list (opt-in). Order matters for tie-breaking, so place
+ * it thoughtfully. Within a file, order tasks by declaration order.
  */
+
+const demoGameplaySystems = [
+	'BackgroundSystem',
+
+	// --- Input ---
+	'CursorSystem',
+	'PlayerInputSystem',
+
+	// --- Logic ---
+	'SpawnDirectorSystem',
+	'SpawnAnimationSystem',
+	'EnemyAISystem',
+	'MovementSystem',
+	'SpinningSystem',
+	'ApplyVelocity',
+	'SpatialHashingSystem',
+	'CollisionDetectionSystem',
+	'AreaOfEffectDamageSystem',
+	'PlayerWeaponSystem',
+	'DamageSystem',
+	'HealthSystem',
+	'LifetimeSystem',
+	'ImmunityTimerSystem',
+	'CooldownSystem',
+	'ProjectileLifetimeSystem',
+	'DeathAnimationSystem',
+	'PoolingSystem',
+
+	// --- Timed ---
+	'OffscreenCleanupSystem',
+
+	// --- Visuals ---
+	'SpriteFactorySystem',
+	'LayerFactorySystem',
+	'HitFlashSystem',
+	'ImmunityVisualSystem',
+	'SyncTransforms',
+	'CameraSystem',
+
+	'EventChannelCleanupSystem',
+]
+
+export const systemSchedule = [
+	// --- Initialization ---
+	'UIInputSystem',
+
+	demoGameplaySystems,
+
+	// --- Render ---
+	'RenderSystem',
+
+	// --- Debug ---
+	'PerformanceMonitor', // move both to post-render ?
+	'FpsCounter', // move both to post-render ?
+
+	/* 'ParallelismTestSystem', */
+
+	'DebugInspectionSystem', //! check order there, needs fix with zoom
+	'SpatialHashDebugSystem', // check order there.
+
+	// --- Benchmark ---
+	/* 'CPUBenchmark', */
+	/* 'MemoryBenchmark', */
+	/* 'RWMBenchmark',  */
+	/* 'EntityCommandBufferBenchmarkSystem', */
+
+	// --- Test ---
+
+	/* 'DataIntegrityTestSystem', */
+	/* 'ContextTestSystem', */
+	/* 'CustomJobTestSystem', */
+	/* 'KernelArchitecture', */
+
+	/* 'DependencySystemA',
+	'DependencySystemB',
+	'DependencySystemC', */
+
+	// --- CoreTests (init-only) ---
+
+	/* 'SchemaTestSystem', */
+	/* 'PayloadCompilerTestSystem', */
+	/* 'GenerationalEntityTestSystem', */
+	/* 'EntityCommandBufferTestSystem', */
+
+	/* 'EntityMaskManagerTestSystem', */
+	/* 'EventChannelTestSystem', */
+	/* 'QueryTestSystem',  */
+
+	// --- TickTests ---
+	/* 'TimedSystemTest', */
+
+	/* 'ReactivityTestSystem', */
+
+	/* 'ReactivityCrossGroupWriterSystem',
+	'ReactivityCrossGroupReaderSystem', */
+
+	/* 	'ReactivityCrossGroupDeferredWriterSystem',
+	'ReactivityCrossGroupDeferredReaderSystem', */
+
+	/* 'ReactivityCrossGroupTimedReaderSystem', */
+]
 
 /**
+ * Task ordering manifest: hard dependencies between tasks.
  *
- * ### System Activation
- * Any system listed in this file will be loaded, instantiated, and initialized by `SystemManager`.
- * Systems not listed here will not run.
+ * Each entry is a chain of task names; adjacent pairs become hard edges:
+ *   ['A', 'B', 'C']  means A runs before B, and B runs before C.
  *
- * ### Initialization and Execution Order
+ * Frequencies are NOT declared here — they stay on each task's `registerTask`
+ * definition. The resolver looks up each task's frequency from the registry.
+ * If two adjacent tasks in a chain belong to different frequency groups, the
+ * edge is cross-group: a warning is emitted (harmless — the edge is not
+ * enforced across groups; group ordering is guaranteed by the sequential loop
+ * + barriers). This exposes developer mistakes.
  *
- * **1. Initialization Order (init())**
- *    The order of systems in this file **explicitly defines the `init()` order**. Systems are instantiated
- *    and initialized sequentially as they appear below. This is critical for systems that have `init()`-time
- *    dependencies on others.
+ * Invalid task names (not matching any registered `registerTask` name) emit a
+ * warning and are skipped.
  *
- * **2. Execution Order (update())**
- *    The order here defines the **base order** for the `Scheduler`'s dependency analysis. The final execution
- *    order is determined by three factors in this priority:
+ * Only declare edges where a hard ordering requirement actually exists.
+ * Independent tasks remain parallel by default; do not serialize the whole group.
  *
- *    - **Highest Priority: `runsAfter`**. An explicit `runsAfter: [OtherSystem]` in a system's class is a hard rule that the `Scheduler` must follow.
- *    - **Medium Priority: Data Dependencies (`reads`/`writes`)**. The `Scheduler` analyzes the base order from this file. If `SystemA` is listed before `SystemB`, and `B` reads a component that `A` writes, a dependency `A -> B` is automatically created.
- *    - **Lowest Priority: This File's Order**. If there are no other dependencies, systems will tend to run in the order they are listed here.
- *
- *
- * ### Update Frequencies
- * `Frequency` property determines how often a system's `update` method is called:
- *
- * - **`'none'`**: For systems that only need to be initialized. Their constructor and `init()` method are
- *   called, but they are not added to any update loop. Ideal for purely event-driven systems
- *   that don't need a per-frame update.
- *
- * - **`'input'`**: Runs once per frame, before main logic. Designed for low-latency systems that
- *   process raw user input before any gameplay calculations occur.
- *
- * - **`'logic'`**: Runs on a fixed, deterministic timestep (e.g., 60 times per second). This is for all
- *   core gameplay logic, such as physics, state changes, and AI.
- *
- * - **`'visuals'`**: Runs once per rendered frame (variable timestep). These systems receive an `alpha`
- *   interpolation value, making them perfect for tasks that need to be visually smooth, like camera
- *   movement, animations, and UI updates that must sync with rendering.
- *
- * - **`number` (e.g., `10`)**: Runs on a timer at specified updates-per-second. These are for
- *   infrequent tasks that don't need to run every frame, like periodic UI refreshes.
+ * Task names must match the `name` field passed to `ecs.registerTask()` exactly.
+ * Duplicate names emit a warning and the first registration is kept (see TaskRegistry).
  */
-export const systemSchedule = {
-			Initialization: [
-		{ name: 'UIInputSystem', frequency: 'none' },
-		{ name: 'BackgroundSystem', frequency: 'none' },
+export const taskOrdering = [
+	// Logic group: spatial hashing -> collision detection -> damage -> health
+	['SpatialHashing', 'CollisionDetection', 'Damage', 'Health'],
+
+	// Pre-render group: factories before transforms
+	['SpriteFactory', 'LayerFactory', 'SyncTransforms', 'Camera'],
+
+	// --- Pre-render group: dependency test chain (loaded only when uncommented in systemSchedule) ---
+	['DependencySystemA Kernel', 'DependencySystemB Kernel', 'DependencySystemC Kernel'],
+
+	// --- Logic group: DataIntegrityTest update -> kernel ---
+	['DataIntegrityTest Update', 'DataIntegrityTest Kernel'],
+
+	// --- Logic group: ContextTest emit -> kernel -> verify ---
+	['ContextTest Emit', 'ContextTest Kernel', 'ContextTest Verify'],
+
+	// --- Logic group: CustomJobTest emit -> kernel -> process ---
+	['CustomJobTest Emit', 'CustomJobTest Kernel', 'CustomJobTest Process'],
+
+	// --- Logic group: KernelArchitecture update -> kernels (parallel) -> process ---
+	[
+		'KernelArchitecture ResetLog',
+		['KernelArchitecture Test Kernel', 'KernelArchitecture Logging Kernel'],
+		'KernelArchitecture VerifyOrder',
 	],
 
-	Input: [
-		{ name: 'CursorSystem', frequency: 'input' }, // pixi cursor has to be there to avoid latency
-		{ name: 'PlayerInputSystem', frequency: 'input' },
-	],
-
-	Logic: [
-		{ name: 'SpawnDirectorSystem', frequency: 'logic' },
-		{ name: 'SpawnAnimationSystem', frequency: 'logic' },
-
-		{ name: 'EnemyAISystem', frequency: 'logic' },
-
-		{ name: 'MovementSystem', frequency: 'logic' },
-
-		{ name: 'SpinningSystem', frequency: 'logic' },
-
-		{ name: `ApplyVelocity`, frequency: `logic` },
-
-		{ name: 'SpatialHashingSystem', frequency: 'logic' },
-
-		{ name: 'CollisionDetectionSystem', frequency: 'logic' },
-
-		{ name: 'AreaOfEffectDamageSystem', frequency: 'logic' },
-
-		{ name: 'PlayerWeaponSystem', frequency: 'logic' },
-
-		{ name: 'DamageSystem', frequency: 'logic' },
-
-		{ name: 'HealthSystem', frequency: 'logic' },
-
-		{ name: 'LifetimeSystem', frequency: 'logic' },
-
-		{ name: 'ImmunityTimerSystem', frequency: 'logic' },
-
-		{ name: 'CooldownSystem', frequency: 'logic' },
-
-		{ name: 'ProjectileLifetimeSystem', frequency: 'logic' },
-
-		{ name: 'DeathAnimationSystem', frequency: 'logic' },
-
-		{ name: 'PoolingSystem', frequency: 'logic' },
-	],
-
-	// Infrequent UI updates. Runs on a timer, not every frame.
-	Timed: [{ name: 'OffscreenCleanupSystem', frequency: 1 }],
-
-	// Runs once per rendered frame for visuals, interpolation, and UI.
-	Visuals: [
-		{ name: 'SpriteFactorySystem', frequency: 'visuals' },
-		{ name: 'LayerFactorySystem', frequency: 'visuals' },
-
-		{ name: 'HitFlashSystem', frequency: 'visuals' },
-
-		{ name: 'ImmunityVisualSystem', frequency: 'visuals' },
-
-		{ name: 'SyncTransforms', frequency: 'visuals' },
-
-		{ name: 'CameraSystem', frequency: 'visuals' },
-	],
-
-	Debug: [
-		{ name: 'PerformanceMonitor', frequency: 'visuals' },
-		{ name: 'FpsCounter', frequency: 'visuals' },
-		{ name: 'DebugInspectionSystem', frequency: 'input' },
-		{ name: 'SpatialHashDebugSystem', frequency: 'visuals' },
-	],
-	//! Do not run benchmark \ test systems with other systems together, high query overlap potential.
-
-	Benchmark: [
-		/* { name: 'CPUBenchmark', frequency: 'visuals' }, */
-		/* { name: 'MemoryBenchmark', frequency: 'logic' }, */
-		/* { name: 'RWMBenchmark', frequency: 'visuals' },  */
-		/* { name: 'EntityCommandBufferBenchmarkSystem', frequency: 'visuals' }, */
-	],
-
-	Test: [
-		/* 		{ name: 'EventChannelTestWriterSystem', frequency: 'logic' },
-		{ name: 'EventChannelTestReaderSystem', frequency: 'logic' }, */
-		/* { name: 'DataIntegrityTestSystem', frequency: 'logic' }, */
-		/* { name: 'ParallelismTestSystem', frequency: 'logic' }, */
-		/* { name: 'ContextTestSystem', frequency: 'logic' }, */
-		/* { name: 'CustomJobTestSystem', frequency: 'logic' }, */
-		/* { name: 'KernelArchitecture', frequency: 'logic' }, */
-		/* 				{ name: 'DependencySystemA', frequency: 'visuals' },
-		{ name: 'DependencySystemB', frequency: 'visuals' },
-		{ name: 'DependencySystemC', frequency: 'visuals' }, */
-	],
-
-	CoreTests: [
-		/* { name: 'SchemaTestSystem', frequency: 'none' }, */
-		/* { name: 'PayloadCompilerTestSystem', frequency: 'none' }, */
-		/* { name: 'GenerationalEntityTestSystem', frequency: 'none' }, */
-		/* { name: 'EntityCommandBufferTestSystem', frequency: 'none' }, */
-		/* { name: 'EntityMaskManagerTestSystem', frequency: 'none' }, */
-		/* { name: 'QueryTestSystem', frequency: 'none' }, */
-	],
-
-	SideQuests: [],
-
-	TickTests: [
-		//Timed
-		/* { name: 'TimedSystemTest', frequency: 1 }, */
-
-		// Reactivity
-		/* { name: 'ReactivityTestSystem', frequency: 'logic' }, */
-
-		//Cross-boundary Reactivity
-		/* { name: 'ReactivityCrossGroupWriterSystem', frequency: 'logic' },
-		{ name: 'ReactivityCrossGroupReaderSystem', frequency: 'visuals' }, */
-
-		/* { name: 'ReactivityCrossGroupDeferredWriterSystem', frequency: 'logic' },
-		{ name: 'ReactivityCrossGroupDeferredReaderSystem', frequency: 'visuals' }, */
-
-		//! LOW FREQUENCY SYSTEMS NO LONGER GUARANTIED TO DETECT NARROW PHASE.
-		/* { name: 'ReactivityCrossGroupDeferredWriterSystem', frequency: 'logic' },
-		{ name: 'ReactivityCrossGroupTimedReaderSystem', frequency: 1 }, */
-
-	],
-}
+	// render group: performance monitor after render
+	['Render', 'PerformanceMonitor'],
+]

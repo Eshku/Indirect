@@ -2,7 +2,7 @@
  * Manages the sorting keys and offsets for the command buffer.
  */
 
-import { radixSort } from '../../Core/Algorithms/RadixSorter.js'
+import { radixSort5x64 } from '../../Core/Algorithms/RadixSorter/specialized.js'
 
 const INITIAL_CAPACITY = 1024
 
@@ -75,7 +75,7 @@ export class SortableCommandBuffer {
 		const tempOpCodesAndTypesView = new Uint32Array(this.tempOpCodesAndTypesBuffer.buffer, 0, this.size)
 		const tempGenerationsView = new Uint32Array(this.tempGenerationsBuffer.buffer, 0, this.size)
 
-		radixSort(
+		radixSort5x64(
 			keysView, offsetsView, lengthsView, opCodesAndTypesView, generationsView,
 			tempKeysView, tempOffsetsView, tempLengthsView, tempOpCodesAndTypesView, tempGenerationsView
 		)
@@ -103,6 +103,53 @@ export class SortableCommandBuffer {
 
 	clear() {
 		this.size = 0
+	}
+
+	/**
+	 * Ensures the buffer can hold at least `expectedCount` commands without
+	 * resizing during the frame. Call at the start of each frame (e.g. from
+	 * `EntityCommandBuffer.clear()`) using the previous frame's command count
+	 * to avoid mid-frame resize copies.
+	 * @param {number} expectedCount Expected number of commands this frame.
+	 */
+	prepareForFrame(expectedCount) {
+		if (expectedCount > this.capacity) {
+			this.capacity = expectedCount
+			const newKeysBuffer = new BigUint64Array(this.capacity)
+			const newOffsetsBuffer = new Uint32Array(this.capacity)
+			const newLengthsBuffer = new Uint16Array(this.capacity)
+			const newOpCodesAndTypesBuffer = new Uint32Array(this.capacity)
+			const newGenerationsBuffer = new Uint32Array(this.capacity)
+			const newTempKeysBuffer = new BigUint64Array(this.capacity)
+			const newTempOffsetsBuffer = new Uint32Array(this.capacity)
+			const newTempLengthsBuffer = new Uint16Array(this.capacity)
+			const newTempOpCodesAndTypesBuffer = new Uint32Array(this.capacity)
+			const newTempGenerationsBuffer = new Uint32Array(this.capacity)
+
+			newKeysBuffer.set(this.keysBuffer)
+			newOffsetsBuffer.set(this.offsetsBuffer)
+			newLengthsBuffer.set(this.lengthsBuffer)
+			newOpCodesAndTypesBuffer.set(this.opCodesAndTypesBuffer)
+			newGenerationsBuffer.set(this.generationsBuffer)
+
+			newTempKeysBuffer.set(this.tempKeysBuffer)
+			newTempOffsetsBuffer.set(this.tempOffsetsBuffer)
+			newTempLengthsBuffer.set(this.tempLengthsBuffer)
+			newTempOpCodesAndTypesBuffer.set(this.tempOpCodesAndTypesBuffer)
+			newTempGenerationsBuffer.set(this.tempGenerationsBuffer)
+
+			this.keysBuffer = newKeysBuffer
+			this.offsetsBuffer = newOffsetsBuffer
+			this.lengthsBuffer = newLengthsBuffer
+			this.opCodesAndTypesBuffer = newOpCodesAndTypesBuffer
+			this.generationsBuffer = newGenerationsBuffer
+
+			this.tempKeysBuffer = newTempKeysBuffer
+			this.tempOffsetsBuffer = newTempOffsetsBuffer
+			this.tempLengthsBuffer = newTempLengthsBuffer
+			this.tempOpCodesAndTypesBuffer = newTempOpCodesAndTypesBuffer
+			this.tempGenerationsBuffer = newTempGenerationsBuffer
+		}
 	}
 
 	resize() {

@@ -6,5 +6,5 @@ export const spinning = {
 	/**
 	 * The rate of rotation in radians per second.
 	 */
-	rate: { type: 'f32', default: 1 },
+	rate: { type: 'f32', default: 1, shorthand: true },
 }

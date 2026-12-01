@@ -19,7 +19,7 @@ class WorkerEntry {
 		this.JOB_PAYLOAD_OFFSET = 0
 		this.JOB_DEP_LIST_START_OFFSET = 0
 		this.JOB_DEP_LIST_COUNT_OFFSET = 0
-		this.JOB_SYSTEM_ID_OFFSET = 0
+		this.JOB_TASK_ID_OFFSET = 0
 		this.JOB_KERNEL_ID_OFFSET = 0
 		this.JOB_DEP_COUNTER_OFFSET = 0
 		this.JOB_TYPE = {}
@@ -63,7 +63,7 @@ class WorkerEntry {
 
 		// This is now a global, read-only object for kernels.
 		self.frameContext = {}
-		this.systemContexts = {} // Static, system-specific contexts.
+		this.taskContexts = {} // Static, per-task contexts (flat by taskId).
 		this.kernelContext = null
 
 		self.onmessage = this.handleMessage.bind(this)
@@ -118,7 +118,6 @@ class WorkerEntry {
 		entityStore.chunkCapacities = new Uint16Array(sharedData.chunkCapacities)
 		entityStore.chunkPrevInArchetype = new Uint16Array(sharedData.chunkPrevInArchetype)
 		entityStore.chunkNextInArchetype = new Uint16Array(sharedData.chunkNextInArchetype)
-
 
 		entityStore.chunkMetadata = sharedData.chunkMetadata
 		this.syncChunkDeltas({ newChunks: initialChunks })
@@ -216,7 +215,7 @@ class WorkerEntry {
 
 			// Initialize the scratch buffer. Max chunk capacity is not fixed, but 16KB is the target.
 			// A capacity of 4096 entities should be safe.
-			this.scratchBuffer = new Uint32Array(2048) //! once store is separated can import, although whole thing most likely gonna change.
+			this.scratchBuffer = new Uint32Array(2048)
 
 			this.kernelContext = {
 				getScratchBuffer: () => this.scratchBuffer,
@@ -277,19 +276,16 @@ class WorkerEntry {
 					this.mainLoop()
 					return
 				case 'init-contexts':
-					// This message contains the initial static context for all parallel systems.
-					this.systemContexts = payload.systemContexts || {}
+					// This message contains the initial static context for all kernel tasks.
+					this.taskContexts = payload.taskContexts || {}
 					return
 				case 'hmr-kernel-update':
 					// Future: Implement HMR for kernel modules.
 					// await this.loadKernelModule(payload)
 					return
 				case 'hmr-context-update':
-					// A single kernel's static context has been updated via HMR.
-					if (!this.systemContexts[payload.systemId]) {
-						this.systemContexts[payload.systemId] = {}
-					}
-					this.systemContexts[payload.systemId][payload.kernelId] = payload.context
+					// A single task's static context has been updated via HMR.
+					this.taskContexts[payload.taskId] = payload.context
 					return
 				case 'sync-chunk-deltas':
 					this.syncChunkDeltas(payload)
@@ -459,37 +455,35 @@ class WorkerEntry {
 
 		const jobsView = this.jobsView
 		const jobOffset = jobId * this.JOB_STRIDE_IN_U32
-		const systemId = jobsView[jobOffset + this.JOB_SYSTEM_ID_OFFSET]
+		const taskId = jobsView[jobOffset + this.JOB_TASK_ID_OFFSET]
 		const jobPayload = jobsView[jobOffset + this.JOB_PAYLOAD_OFFSET]
 
 		const jobType = jobPayload >> 24
-		const payload = jobPayload & 0x00ffffff;
+		const payload = jobPayload & 0x00ffffff
 
 		if (jobType === this.JOB_TYPE.KERNEL) {
 			const kernelId = jobsView[jobOffset + this.JOB_KERNEL_ID_OFFSET]
 			const kernelMeta = this.kernelMetadata.get(kernelId)
 			if (!kernelMeta) {
-				console.error(`[Worker ${self.id}] Could not find metadata for kernel ID ${kernelId}.`);
+				console.error(`[Worker ${self.id}] Could not find metadata for kernel ID ${kernelId}.`)
 			} else {
 				const { name: kernelName, moduleName } = kernelMeta
 				const kernelFn = this.logicRegistry[moduleName]?.[kernelName]
-				const systemContext = this.systemContexts[systemId]?.[kernelId]
+				const taskContext = this.taskContexts[taskId]
 
 				if (kernelFn) {
 					try {
-						self.kernel.resetJobState() // Reset pool for each job.
-						kernelFn(payload, systemContext, this.kernelContext);
+						kernelFn(payload, taskContext, this.kernelContext)
 					} catch (error) {
-						// Only look up system name on error.
-						const systemName = this.idToSystemName[systemId]
-						console.error(`[Worker ${self.id}] Error in kernel job for ${systemName}.${kernelName}:`, error)
+						console.error(`[Worker ${self.id}] Error in kernel job for task ${taskId}.${kernelName}:`, error)
 					}
 				} else {
-					const systemName = this.idToSystemName[systemId]
-					console.error(`[Worker ${self.id}] Could not find kernel function "${kernelName}" in module "${moduleName}" for system "${systemName}".`)
+					console.error(
+						`[Worker ${self.id}] Could not find kernel function "${kernelName}" in module "${moduleName}" for task ${taskId}.`,
+					)
 				}
+			}
 		}
-	}
 		this.processDependents(jobId, threadId, frameId)
 
 		const newCompletedJobs = Atomics.add(this.frameState, this.FRAME_STATE_COMPLETED_JOBS_OFFSET, 1n) + 1n
@@ -531,7 +525,7 @@ class WorkerEntry {
 					// This is a Main-Thread-Only job. Push it to the MPSC inbox.
 					unlockedMTOJobs.push(dependentJobId)
 				} else {
-					// This is a parallel (ANY_WORKER) job. Push it to our own local deque.
+					// This is a parallel (ANY_THREAD) job. Push it to our own local deque.
 					// This is the fast path, as we are the owner/producer.
 					unlockedAnyJobs.push(dependentJobId)
 				}

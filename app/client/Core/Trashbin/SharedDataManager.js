@@ -60,7 +60,7 @@ export class SharedDataManager {
 
 			// Create TypedArrays for each shared property
 			for (const propKey of info.sharedProperties) {
-				const propInfo = info.properties[propKey]
+				const propInfo = info.propLayout[propKey]
 				if (propInfo) {
 					store[propKey] = new propInfo.arrayConstructor(INITIAL_CAPACITY)
 				}
@@ -92,14 +92,14 @@ export class SharedDataManager {
 		index = store._nextIndex++
 
 		// Check if we need to resize the value store's TypedArrays.
-		const firstPropKey = componentInfo[componentTypeId]?.sharedProperties[0]
+		const firstPropKey = componentInfo[componentTypeId] && componentInfo[componentTypeId].sharedProperties[0]
 		if (firstPropKey && index >= store[firstPropKey].length) {
 			const oldCapacity = store[firstPropKey].length
 			const newCapacity = oldCapacity * 2
 
 			// Resize all TypedArrays for this component's shared properties.
 			for (const propKey of componentInfo[componentTypeId].sharedProperties) {
-				const propInfo = componentInfo[componentTypeId].properties[propKey]
+				const propInfo = componentInfo[componentTypeId].propLayout[propKey]
 				if (propInfo) {
 					const oldArray = store[propKey]
 					const newArray = new propInfo.arrayConstructor(newCapacity)
@@ -114,11 +114,14 @@ export class SharedDataManager {
 		for (const propKey of info.sharedProperties) {
 			if (values[propKey] !== undefined) {
 				const value = values[propKey]
-				// Explicitly handle BigInts for non-BigInt arrays
-				if (typeof value === 'bigint' && !store[propKey].constructor.name.startsWith('Big')) {
-					store[propKey][index] = Number(value & 0xffffffffn) // Truncate to 32 bits
+				const targetArray = store[propKey]
+				if (
+					typeof value === 'bigint' &&
+					!(targetArray instanceof BigInt64Array || targetArray instanceof BigUint64Array)
+				) {
+					targetArray[index] = Number(value & 0xffffffffn)
 				} else {
-					store[propKey][index] = value
+					targetArray[index] = value
 				}
 			}
 		}

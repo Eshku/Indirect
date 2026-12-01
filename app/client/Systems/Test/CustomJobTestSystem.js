@@ -10,65 +10,88 @@ const testConfig = {
 const requestBuffer = new Int32Array(new SharedArrayBuffer(4))
 const resultBuffer = new Int32Array(new SharedArrayBuffer(4))
 
+// Local counter — increments once per logic tick when this task executes.
+// independent of global currentVersion which advances across ALL frequency groups.
+let updateTick = 0
+let processTick = 0
+
 /**
- * A system to demonstrate and test:
- * 1. Custom Jobs: Creating a kernel job where the payload is not a chunkId.
- * 2. Dynamic Requests: Using a SharedArrayBuffer to pass data from the main-thread
- *    `update` phase to a parallel `kernel` job.
+ * CustomJobTestSystem — demonstrates and tests:
+ * 1. Custom Jobs: a kernel job whose payload is not a chunkId (scheduleCustom).
+ * 2. Dynamic Requests: using a SharedArrayBuffer to pass data from the main-thread
+ *    update task to a parallel kernel job.
  */
-export class CustomJobTestSystem {
-	static dependencies = {
-		customJob: {
-			// This kernel needs access to the buffers via its context.
-			context: {
-				requestBuffer: requestBuffer,
-				resultBuffer: resultBuffer,
-				logVerbose: testConfig.logVerbose,
-			},
-		},
-	}
 
-	init() {
-		// Main thread methods can now access the buffers directly from the module scope.
-		this.requestBuffer = requestBuffer
-		this.resultBuffer = resultBuffer
-	}
-
-	/**
-	 * Runs on the main thread. We will write a "dynamic request" to the shared buffer.
-	 */
-	update({ currentVersion }) {
-		// Every 60 ticks, post a new request.
-		if (currentVersion > 0 && currentVersion % 60 === 0) {
+// --- 1. EMIT (main-thread work): posts a "dynamic request" every 60 logic ticks ---
+const EMIT_TASK = ecs.registerTask({
+	name: 'CustomJobTest Emit',
+	frequency: 'logic',
+	type: 'main_thread',
+	function: ({ currentVersion }) => {
+		updateTick++
+		// Every 60 local updates, post a new request.
+		if (updateTick > 0 && updateTick % 60 === 0) {
 			const value = Math.floor(Math.random() * 100) + 1
 			if (testConfig.logVerbose) {
-				console.log(`%c[CustomJobTestSystem] update: Posting dynamic request -> ${value}`, 'color: orange')
+				console.log(
+					`%c[CustomJobTestSystem] emit: Tick ${currentVersion} - Posting dynamic request #${value}`,
+					'color: orange',
+				)
 			}
-			// Access via `this` property set in init().
-			Atomics.store(this.requestBuffer, 0, value)
+			Atomics.store(requestBuffer, 0, value)
 		}
-	}
+	},
+})
 
-	/**
-	 * Runs on the main thread to create jobs.
-	 * @param {import('../../Managers/SystemManager/JobWriter.js').JobWriter} jobWriter
-	 */
-	schedule(jobWriter) {
+// --- Partitioner: emits a single "listener" kernel job with a custom payload ---
+// Partitioner registered before kernel to mirror execution order.
+const PARTITION_TASK = ecs.registerTask({
+	name: 'CustomJobTest Partition',
+	frequency: 'logic',
+	type: 'partitioner',
+	function: writer => {
 		// Create a single "listener" kernel job with a custom payload.
-		jobWriter.scheduleCustom(customJob, 42) // Our custom payload
-	}
+		writer.scheduleCustom(KERNEL_TASK, 42) // Our custom payload
+	},
+})
 
-	/**
-	 * Runs on the main thread after kernels are complete. We'll check for a result.
-	 */
-	process({ currentVersion }) {
+// --- 2. KERNEL (parallel): processes the request, writes a result ---
+const KERNEL_TASK = ecs.registerTask({
+	name: 'CustomJobTest Kernel',
+	frequency: 'logic',
+	type: 'kernel',
+	kernel: customJob,
+	// This kernel needs access to the buffers via its context.
+	context: {
+		requestBuffer: requestBuffer,
+		resultBuffer: resultBuffer,
+		logVerbose: testConfig.logVerbose,
+	},
+})
+
+// --- 3. CHECK (main-thread work): checks for a result after kernels complete ---
+ecs.registerTask({
+	name: 'CustomJobTest Check',
+	frequency: 'logic',
+	type: 'main_thread',
+	function: ({ currentVersion }) => {
 		// Reset the worker's log flag periodically if verbose logging is on.
-		if (testConfig.logVerbose && currentVersion > 0 && currentVersion % 60 === 0) {
+		processTick++
+		if (testConfig.logVerbose && processTick > 0 && processTick % 60 === 0) {
 			self.hasRunCustomJobTest = false
 		}
 
-		// Access via `this` property set in init().
-		const result = Atomics.load(this.resultBuffer, 0)
+		const result = Atomics.load(resultBuffer, 0)
+
+		// Always report the current result value so we can see the chain is working,
+		// even when the kernel hasn't produced anything yet.
+		if (testConfig.logVerbose) {
+			console.log(
+				`%c[CustomJobTestSystem] process: Tick ${currentVersion} - Result check -> ${result}`,
+				'color: lightblue',
+			)
+		}
+
 		if (result !== 0) {
 			// A result has arrived. Verify it's valid.
 			const originalRequest = result / 10
@@ -82,11 +105,8 @@ export class CustomJobTestSystem {
 				console.error(`[CustomJobTestSystem] FAILED: Received an invalid result from kernel: ${result}.`)
 			}
 
-			if (testConfig.logVerbose) {
-				console.log(`%c[CustomJobTestSystem] process: Received result from kernel -> ${result}`, 'color: lightblue')
-			}
 			// Clear the result after reading it.
-			Atomics.store(this.resultBuffer, 0, 0)
+			Atomics.store(resultBuffer, 0, 0)
 		}
-	}
-}
+	},
+})

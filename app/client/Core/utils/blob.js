@@ -1,3 +1,7 @@
+//! if we want proper CSP - figure out if electron API can handle that and do all "dangerous" stuff through API.
+//! pixi.js is another blocker there - it needs unsafe eval or new function or smth for some of its features.
+
+
 /**
  * Creates a temporary, revokable URL from a string of code.
  * This is useful for creating web workers or importing modules from in-memory code.

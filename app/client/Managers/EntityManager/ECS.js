@@ -1,10 +1,10 @@
 import * as Schema from '../ComponentManager/ComponentSchema.js'
+import { taskRegistry } from '../SystemManager/TaskRegistry.js'
+import { taskDependencyResolver } from '../SystemManager/TaskDependencyResolver.js'
 
 const { entityStore } = await import(`@managers/EntityManager/EntityManager.js`)
 const { reconstruct } = await import(`@managers/ComponentManager/ComponentInterpreter.js`)
 const { getConstantsFor, getConstantsForProperty } = await import(`@managers/ComponentManager/ComponentConstants.js`)
-
-const { sharedDataManager } = await import(`@managers/SharedDataManager/SharedDataManager.js`)
 
 /**
  * The central, immediate-mode public API for the entire ECS.
@@ -20,11 +20,8 @@ export class ECS {
 	 * @param {import('../../Engine.js').Engine} engine
 	 */
 	async init(engine) {
-
 		// Initialize our own scoped managers in the correct dependency order.
 		this.engine = engine
-
-		this.sharedDataManager = sharedDataManager
 
 		this.payloadCompiler = engine.payloadCompiler
 
@@ -33,6 +30,7 @@ export class ECS {
 		this.systemManager = engine.systemManager
 		this.prefabManager = engine.prefabManager
 		this.entityMaskManager = engine.entityMaskManager
+		this.eventManager = engine.eventManager
 	}
 
 	/**
@@ -69,19 +67,6 @@ export class ECS {
 	 */
 	getEntityCount() {
 		return entityStore.entityVersion.filter(v => v !== undefined).length
-	}
-
-	/**
-	 * Gets a unique, incremented version for an immediate-mode operation.
-	 * @private
-	 */
-	_generateImmediateVersion() {
-		const gameLoop = this.systemManager?.gameLoop
-		if (!gameLoop) return 1 // Default to version 1 if loop not running
-
-		// Get and immediately increment the global version to create a unique, atomic version for this operation.
-		gameLoop.globalVersion++
-		return gameLoop.globalVersion
 	}
 
 	/**
@@ -134,13 +119,9 @@ export class ECS {
 	/**
 	 * Instantiates an entity from a prefab immediately.
 	 */
-	instantiate(prefabName, overrides = {}, { parentId = null, ownerId = null } = {}) {
-		const finalOverrides = { ...overrides } // Create a copy to avoid mutating the caller's object
-		if (parentId) finalOverrides.Parent = { entityId: parentId }
-		if (ownerId) finalOverrides.Owner = { entityId: ownerId }
-
+	instantiate(prefabName, overrides = {}) {
 		// Use the compiler to handle prefab logic and all overrides consistently.
-		const payload = this.payloadCompiler.compile(prefabName, { overrides: finalOverrides })
+		const payload = this.payloadCompiler.compile(prefabName, { overrides })
 		const version = this._generateImmediateVersion()
 		// The entity manager method now handles dirty tracking internally.
 		return this.entityManager.createEntityFromSoaPayload(payload, version)
@@ -149,12 +130,8 @@ export class ECS {
 	/**
 	 * Instantiates an entity from a prefab immediately, without triggering reactivity.
 	 */
-	instantiateSilent(prefabName, overrides = {}, { parentId = null, ownerId = null } = {}) {
-		const finalOverrides = { ...overrides } // Create a copy to avoid mutating the caller's object
-		if (parentId) finalOverrides.Parent = { entityId: parentId }
-		if (ownerId) finalOverrides.Owner = { entityId: ownerId }
-
-		const payload = this.payloadCompiler.compile(prefabName, { overrides: finalOverrides })
+	instantiateSilent(prefabName, overrides = {}) {
+		const payload = this.payloadCompiler.compile(prefabName, { overrides })
 		const version = this._generateImmediateVersion()
 		// Call the silent version of the entity manager method.
 		return this.entityManager.createEntityFromSoaPayload(payload, version, true)
@@ -185,8 +162,7 @@ export class ECS {
 	 */
 	removeComponent(entityId, componentName) {
 		const componentTypeId = Schema.componentNameToTypeID.get(componentName.toLowerCase())
-
-		//! todo mask removal once API is there
+		if (componentTypeId === undefined) return false
 		return this.entityManager.removeComponent(entityId, componentTypeId, this._generateImmediateVersion())
 	}
 
@@ -223,7 +199,7 @@ export class ECS {
 	setComponentsSilent(entityId, componentsInput) {
 		const payload = this.payloadCompiler.compile(componentsInput)
 		const version = this._generateImmediateVersion()
-		return this.entityManager.setComponentsDataImmediate(entityId, payload, version, true)
+		return this.entityManager.setComponentsDataImmediateSilent(entityId, payload, version)
 	}
 
 	/**
@@ -233,7 +209,7 @@ export class ECS {
 		const componentTypeId = Schema.componentNameToTypeID.get(componentName.toLowerCase())
 
 		const location = this.entityManager.getEntityLocation(entityId)
-		
+
 		if (!location) {
 			console.error(`[ECS.getComponent] Could not find location for entity ${entityId}. Is it active?`)
 			return undefined
@@ -254,7 +230,7 @@ export class ECS {
 			return undefined
 		}
 
-		for (const propKey of info.propertyKeys) {
+		for (const propKey of info.propOrder) {
 			const propArray = componentArrays[propKey]
 			if (propArray) {
 				rawData[propKey] = propArray[indexInChunk]
@@ -262,24 +238,7 @@ export class ECS {
 		}
 		const perEntityData = reconstruct(componentTypeId, rawData)
 
-		// Find and merge the instance-shared data if the component has any shared properties.
-		if (info.sharedProperties.length === 0) {
-			return perEntityData // No shared properties, return as-is.
-		}
-
-		const prototypeId = perEntityData.prototypeId
-		if (prototypeId === undefined) {
-			return perEntityData // No prefab, so no shared data.
-		}
-
-		const prototype = this.sharedDataManager.prototypeStore[prototypeId]
-		const sharedDataIndex = prototype ? prototype[componentTypeId] : undefined
-		const rawSharedData = sharedDataIndex
-			? this.sharedDataManager.valueStores[componentTypeId][sharedDataIndex]
-			: undefined
-		const reconstructedSharedData = reconstruct(componentTypeId, rawSharedData)
-
-		return { ...reconstructedSharedData, ...perEntityData }
+		return perEntityData
 	}
 
 	/**
@@ -325,6 +284,33 @@ export class ECS {
 	}
 
 	/**
+	 * Registers a component schema with the ECS.
+	 * Delegates to ComponentManager.registerComponent.
+	 * @param {string} componentName - The name of the component.
+	 * @param {object} schema - The component's schema object (pure data, no logic).
+	 */
+	registerComponent(componentName, schema) {
+		if (!this.componentManager) {
+			throw new Error('ECS.registerComponent: ECS not yet initialized. Call this after engine startup.')
+		}
+		return this.componentManager.registerComponent(componentName, schema)
+	}
+
+	/**
+	 * Bulk-registers multiple component schemas.
+	 * @param {Array<{name: string, schema: object}>} components - Array of component definitions.
+	 */
+	registerComponents(components) {
+		if (!this.componentManager) {
+			throw new Error('ECS.registerComponents: ECS not yet initialized. Call this after engine startup.')
+		}
+		for (let i = 0; i < components.length; i++) {
+			const { name, schema } = components[i]
+			this.componentManager.registerComponent(name, schema)
+		}
+	}
+
+	/**
 	 * Retrieves an object mapping all registered component names to their numeric type IDs.
 	 */
 	getComponentIDs() {
@@ -344,6 +330,41 @@ export class ECS {
 	getKernelIDs() {
 		return this.systemManager.getKernelIds()
 	}
+	/**
+	 * Registers a task definition with the engine's central TaskRegistry.
+	 * @param {object} config - Task definition.
+	 * @returns {number} The assigned numeric taskId.
+	 */
+	registerTask(config) {
+		return taskRegistry.registerTask(config)
+	}
+
+	/**
+	 * Retrieves the numeric taskId for a given task name.
+	 * @param {string} name - Name of the registered task.
+	 * @returns {number|undefined} The numeric taskId.
+	 */
+	getTaskId(name) {
+		return taskRegistry.getTaskId(name)
+	}
+
+	/**
+	 * Retrieves the task descriptor for a given taskId.
+	 * @param {number} taskId
+	 * @returns {object|undefined}
+	 */
+	getTask(taskId) {
+		return taskRegistry.getTask(taskId)
+	}
+
+	/**
+	 * Unregisters a task (used by HMR). Invalidates the cached task DAGs.
+	 * @param {number} taskId
+	 */
+	unregisterTask(taskId) {
+		taskRegistry.unregisterTask(taskId)
+		taskDependencyResolver.invalidate()
+	}
 
 	/**
 	 * Retrieves the read-only registry of all event channels.
@@ -353,7 +374,7 @@ export class ECS {
 	getEvents() {
 		// We access the eventManager via the engine instance, as it is guaranteed to be
 		// initialized by the time this method is called.
-		return this.engine.eventManager.getChannels()
+		return this.eventManager.getChannels()
 	}
 
 	/**
@@ -369,6 +390,21 @@ export class ECS {
 		const version = timestampVersion ?? this._generateImmediateVersion()
 
 		this.systemManager.commandBufferExecutor.flush(this.systemManager.entityCommandBuffer, version)
+		// Broadcast structural changes to workers so they have the latest world state.
+		this.systemManager.workerManager.broadcastDeltas()
+	}
+
+	/**
+	 * Gets a unique, incremented version for an immediate-mode operation.
+	 * @private
+	 */
+	_generateImmediateVersion() {
+		const gameLoop = this.systemManager?.gameLoop
+		if (!gameLoop) return 1 // Default to version 1 if loop not running
+
+		// Get and immediately increment the global version to create a unique, atomic version for this operation.
+		gameLoop.globalVersion++
+		return gameLoop.globalVersion
 	}
 }
 

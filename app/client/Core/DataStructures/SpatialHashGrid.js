@@ -1,4 +1,3 @@
-// --- Constants ---
 // These can be tuned based on game needs.
 export const SPATIAL_GRID_CONFIG = {
 	GRID_WIDTH: 256, // In cells
@@ -27,7 +26,34 @@ export const NODE_STRIDE_U16 = 8 // 16 / 2
  * This class provides an API to interact with the shared data structures, but does not hold state itself.
  * It's designed to be instantiated on both the main thread and worker threads.
  */
+// --- Cached instance per isolate ---
+// Each thread (main or worker) has its own module scope, so this is naturally
+// per-thread. Workers can use this just as well as the main thread — each gets
+// its own isolated instance over the same shared buffers.
 export class SpatialHashGrid {
+	static #instance = null
+
+	/**
+	 * Returns a cached SpatialHashGrid instance, creating it on first call.
+	 * Each isolate (main thread or worker) gets its own cached instance over
+	 * the same underlying SharedArrayBuffers.
+	 * @param {object} sabs - The shared buffers from physicsManager.getSpatialHashGridSABs()
+	 * @returns {SpatialHashGrid}
+	 */
+	static getSpatialHashGrid(sabs) {
+		if (!SpatialHashGrid.#instance) {
+			SpatialHashGrid.#instance = new SpatialHashGrid(sabs)
+		}
+		return SpatialHashGrid.#instance
+	}
+
+	/**
+	 * Resets the cached instance (useful for testing / HMR).
+	 */
+	static resetSpatialHashGrid() {
+		SpatialHashGrid.#instance = null
+	}
+
 	/**
 	 * @param {object} sharedBuffers - The object containing the SABs from initSABs.
 	 */
@@ -50,10 +76,6 @@ export class SpatialHashGrid {
 		this.invCellSize = 1 / this.config.CELL_SIZE
 		this.safeZoneOffset = this.config.SAFE_ZONE_OFFSET
 	}
-
-	// =======================================================================
-	// Main Thread Methods (Writer)
-	// =======================================================================
 
 	/**
 	 * Clears the grid and repositions it based on the player's position using hysteresis.
@@ -169,10 +191,6 @@ export class SpatialHashGrid {
 		return true
 	}
 
-	// =======================================================================
-	// Worker/Main Thread Methods (Reader)
-	// =======================================================================
-
 	/**
 	 * Queries the grid for entities within a given rectangular area.
 	 * @param {number} minX - The minimum world X coordinate of the query box.
@@ -234,13 +252,29 @@ export class SpatialHashGrid {
 		const { entityIds, chunkIds, entityIndices, capacity } = resultBuffer
 
 		while (nodeIndex !== -1) {
+			const entityId = this.nodeEntityIdView[nodeIndex * NODE_STRIDE_U64]
+
+			// Deduplicate: an entity overlapping multiple grid cells is stored once
+			// per cell. Skip if this entityId is already in the result buffer.
+			let isDuplicate = false
+			for (let j = 0; j < resultBuffer.count; j++) {
+				if (entityIds[j] === entityId) {
+					isDuplicate = true
+					break
+				}
+			}
+			if (isDuplicate) {
+				nodeIndex = this.nodeNextIndexView[nodeIndex * NODE_STRIDE_I32 + 2]
+				continue
+			}
+
 			if (resultBuffer.count >= capacity) {
 				console.warn(`SpatialHashGrid query result limit (${capacity}) reached. Some entities may be missed.`)
 				return
 			}
 
 			const currentIndex = resultBuffer.count
-			entityIds[currentIndex] = this.nodeEntityIdView[nodeIndex * NODE_STRIDE_U64]
+			entityIds[currentIndex] = entityId
 			chunkIds[currentIndex] = this.nodeDataView[nodeIndex * NODE_STRIDE_U16 + 6]
 			entityIndices[currentIndex] = this.nodeDataView[nodeIndex * NODE_STRIDE_U16 + 7]
 			resultBuffer.count++

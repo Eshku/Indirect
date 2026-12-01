@@ -1,11 +1,23 @@
 const { engine } = await import(`@client/Engine.js`)
+const { ecs } = engine.getManagers()
 const { gameManager, layerManager } = engine.getManagers()
 
-export class BackgroundSystem {
-	async init() {
-		this.app = gameManager.getApp()
+/**
+ * BackgroundSystem — procedurally generates a multi-layered tileable starfield texture
+ * and displays it as a PIXI TilingSprite background.
+ */
 
-		this.app.renderer.background.color = 0x0c0c1a // Fallback color
+let app = null
+let tilingSprite = null
+
+ecs.registerTask({
+	name: 'Background',
+	frequency: 'init',
+	type: 'main_thread',
+	function: () => {
+		app = gameManager.getApp()
+
+		app.renderer.background.color = 0x0c0c1a // Fallback color
 
 		// Define multiple layers for a depth effect.
 		// The texture size is increased to 2048x2048 to make the repeating pattern
@@ -23,70 +35,60 @@ export class BackgroundSystem {
 			{ count: 50 * densityMultiplier, minRadius: 0.8, maxRadius: 1.5, minAlpha: 0.7, maxAlpha: 1.0 },
 		]
 
-		const starfieldTexture = this.createStarfieldTexture(this.app, textureSize, textureSize, starLayers)
+		const starfieldTexture = createStarfieldTexture(app, textureSize, textureSize, starLayers)
 
-		this.tilingSprite = new PIXI.TilingSprite({
+		tilingSprite = new PIXI.TilingSprite({
 			texture: starfieldTexture,
-			width: this.app.screen.width,
-			height: this.app.screen.height,
+			width: app.screen.width,
+			height: app.screen.height,
 		})
 
-		layerManager.getLayer('backgroundContainer').addChild(this.tilingSprite)
+		layerManager.getLayer('backgroundContainer').addChild(tilingSprite)
 
 		// Store a reference for other systems (like CameraSystem) to use.
-		layerManager.store('starfieldSprite', this.tilingSprite)
+		layerManager.store('starfieldSprite', tilingSprite)
 
 		// Handle resize events
-		this.app.renderer.on('resize', this.onResize, this)
-	}
+		app.renderer.on('resize', onResize, app)
+	},
+})
 
-	/**
-	 * Procedurally generates a multi-layered, tileable starfield texture for a more dynamic background.
-	 * @param {PIXI.Application} app - The Pixi application instance.
-	 * @param {number} width - The width of the texture.
-	 * @param {number} height - The height of the texture.
-	 * @param {object[]} layers - Configuration for each star layer.
-	 * @returns {PIXI.Texture} The generated texture.
-	 */
-	createStarfieldTexture(app, width, height, layers) {
-		const graphics = new PIXI.Graphics()
+/**
+ * Resize handler — keeps the tiling sprite sized to the screen.
+ * @param {number} width
+ * @param {number} height
+ */
+function onResize(width, height) {
+	tilingSprite.width = width
+	tilingSprite.height = height
+}
 
-		// A dark blue/black for space
-		graphics.rect(0, 0, width, height).fill(0x0c0c1a)
+/**
+ * Procedurally generates a multi-layered, tileable starfield texture for a more dynamic background.
+ * @param {PIXI.Application} app - The Pixi application instance.
+ * @param {number} width - The width of the texture.
+ * @param {number} height - The height of the texture.
+ * @param {object[]} layers - Configuration for each star layer.
+ * @returns {PIXI.Texture} The generated texture.
+ */
+function createStarfieldTexture(app, width, height, layers) {
+	const graphics = new PIXI.Graphics()
 
-		// Generate stars for each layer
-		for (const layer of layers) {
-			for (let i = 0; i < layer.count; i++) {
-				const x = Math.random() * width
-				const y = Math.random() * height
-				const radius = layer.minRadius + Math.random() * (layer.maxRadius - layer.minRadius)
-				const alpha = layer.minAlpha + Math.random() * (layer.maxAlpha - layer.minAlpha)
-				const color = Math.random() > 0.2 ? 0xffffff : 0xaaccff // Most are white, some are blueish
+	// A dark blue/black for space
+	graphics.rect(0, 0, width, height).fill(0x0c0c1a)
 
-				graphics.circle(x, y, radius).fill({ color, alpha })
-			}
+	// Generate stars for each layer
+	for (const layer of layers) {
+		for (let i = 0; i < layer.count; i++) {
+			const x = Math.random() * width
+			const y = Math.random() * height
+			const radius = layer.minRadius + Math.random() * (layer.maxRadius - layer.minRadius)
+			const alpha = layer.minAlpha + Math.random() * (layer.maxAlpha - layer.minAlpha)
+			const color = Math.random() > 0.2 ? 0xffffff : 0xaaccff // Most are white, some are blueish
+
+			graphics.circle(x, y, radius).fill({ color, alpha })
 		}
-
-		return app.renderer.generateTexture(graphics)
 	}
 
-	onResize(width, height) {
-		this.tilingSprite.width = width
-		this.tilingSprite.height = height
-	}
-
-	destroy() {
-		// For HMR and general cleanup, it's crucial to remove listeners.
-		if (this.app) {
-			this.app.renderer.off('resize', this.onResize, this)
-			this.app = null
-		}
-
-		// Clean up resources if the system is ever destroyed
-		if (this.tilingSprite) {
-			this.tilingSprite.destroy()
-			this.tilingSprite = null
-		}
-		layerManager.remove('starfieldSprite')
-	}
+	return app.renderer.generateTexture(graphics)
 }

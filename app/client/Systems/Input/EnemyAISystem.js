@@ -1,106 +1,88 @@
 const { engine } = await import(`@client/Engine.js`)
 const { ecs } = engine.getManagers()
 
+import { getQuery, getComponentData, getMaskId, createScratchBuffer, getIndicesFromMask } from '@core/systemAPI.js'
+
 const { playerTag, enemyTag, position, movementIntent, aiParameters, circleCollider } = ecs.getComponentIDs()
 
 const { lifecycleState } = ecs.getComponentIDs()
-const LIFECYCLE = ecs.getConstantsForProperty(lifecycleState, 'state')
 
 /**
- * A high-performance AI system that creates a dynamic, non-clumping enemy swarm.
+ * A high-performance AI task that creates a dynamic, non-clumping enemy swarm.
  *
  * --- GOALS & PHILOSOPHY ---
- * The primary goal is to manage thousands of enemies efficiently without them forming a "super blob".
- * This is achieved with a proactive, stateless, and branchless approach that
- * avoids any expensive neighbor lookups or collision-based separation logic. Each enemy's AI is
- * calculated independently, making the system highly scalable and parallelizable.
+ * Manages thousands of enemies without a "super blob": a proactive, stateless,
+ * branchless approach with no neighbor lookups or collision-based separation logic.
+ * Each enemy's AI is independent, making it highly parallelizable.
  *
  * --- CORE ALGORITHM: ORBITING BIAS & WOBBLE ---
- * Instead of moving directly towards the player, each enemy's "seek" vector is rotated by a
- * calculated angle. This angle is a combination of:
- * 1.  A base "Orbit Bias": A per-entity value that determines its general tendency to spiral
- *     clockwise or counter-clockwise.
- * 2.  A time-based "Wobble": A sinusoidal oscillation that adds a weaving motion, making the
- *     swarm feel more organic and less predictable.
- *
- * --- DETERMINISTIC VARIETY (LCG-like Method) ---
- * To give each enemy a unique "personality" (orbit direction, wobble frequency, etc.), we derive
- * multiple pseudo-random values from a single `randomSeed` that is generated once at spawn time.
- * This is done by multiplying the seed by different "magic" prime-like numbers and taking the
- * fractional part (`(seed * magic) % 1.0`). This is a highly performant technique for generating
- * deterministic, uncorrelated values, similar in principle to a Linear Congruential Generator (LCG)
- * and commonly used in shader programming.
+ * The "seek" vector is rotated by a per-entity orbit bias + a time-based sinusoidal
+ * wobble, so the swarm feels organic. Deterministic variety comes from a single
+ * `randomSeed` per entity (LCG-like).
  *
  * --- STOP DISTANCE ---
- * The system also implements a `stopDistance` around the player. When an enemy enters this radius,
- * its movement intent is branchlessly scaled to zero, preventing it from getting stuck on the
- * player and creating a natural "ring of threat".
+ * A `stopDistance` around the player branchlessly scales intent to zero, creating a
+ * natural "ring of threat".
  */
-export class EnemyAISystem {
-	static dependencies = {
-		update: {
-			reads: [position, aiParameters],
-			writes: [movementIntent],
-		},
-	}
 
-	init() {
-		// A query for all enemies that are capable of moving.
-		this.enemyQuery = this.getQuery({
-			with: [enemyTag, position, movementIntent, aiParameters, lifecycleState],
-		})
+let enemyQuery = getQuery({
+	with: [enemyTag, position, movementIntent, aiParameters, lifecycleState],
+})
+let playerQuery = getQuery({
+	with: [playerTag, position],
+})
+let isActiveMaskId = getMaskId('isActive')
+let scratchBuffer = createScratchBuffer()
+let stopDistance = 0
 
-		// A singleton query to find the player.
-		this.playerQuery = this.getQuery({
-			with: [playerTag, position],
-		})
-
-		this.isActiveMaskId = this.getMaskId('isActive')
-
-		this.scratchBuffer = this.createScratchBuffer()
-
-		this.playerId = this.playerQuery.getSingleEntity()
-
+ecs.registerTask({
+	name: 'EnemyAI Init',
+	frequency: 'init',
+	type: 'main_thread',
+	function: () => {
 		// --- Calculate Stop Distance ---
 		// We want enemies to stop at a certain distance from the player to prevent
-		// them from clumping directly on top. 
-		const playerChunkIds = this.playerQuery.getChunks()
+		// them from clumping directly on top.
+		const playerChunkIds = playerQuery.getChunks()
 		const playerChunkId = playerChunkIds[0]
-		const playerColliders = this.getComponentData(playerChunkId, circleCollider)
+		const playerColliders = getComponentData(playerChunkId, circleCollider)
 		const playerRadius = playerColliders.radius[0]
 
-		// A good stop distance is the player's radius plus a small buffer.
-		// We'll use the player's radius itself as a buffer, effectively stopping
-		// enemies one "player-width" away from the player's center.
-		
 		// This stops at exact moment where enemies can still attack player - distance <= 32 for collision detection and stop distance.
-		this.stopDistance = playerRadius * 2 // e.g., 16 * 2 = 32
-	}
+		stopDistance = playerRadius * 2 // e.g., 16 * 2 = 32
+	},
+})
 
-	update({ frameCounter }) {
+ecs.registerTask({
+	name: 'EnemyAI',
+	frequency: 'logic',
+	type: 'main_thread',
+	reads: [position, aiParameters],
+	writes: [movementIntent],
+	function: ({ frameCounter }) => {
 		let playerX
 		let playerY
 
-		const playerChunkIds = this.playerQuery.getChunks()
+		const playerChunkIds = playerQuery.getChunks()
 
 		const playerChunkId = playerChunkIds[0]
 
-		const playerPositions = this.getComponentData(playerChunkId, position)
-		
+		const playerPositions = getComponentData(playerChunkId, position)
+
 		playerX = playerPositions.x[0]
 		playerY = playerPositions.y[0]
 
-		const enemyChunkIds = this.enemyQuery.getChunks()
+		const enemyChunkIds = enemyQuery.getChunks()
 
 		for (let i = 0; i < enemyChunkIds.length; i++) {
 			const chunkId = enemyChunkIds[i]
-			const enemyPositions = this.getComponentData(chunkId, position)
-			const enemyIntents = this.getComponentData(chunkId, movementIntent)
-			const enemyAIParams = this.getComponentData(chunkId, aiParameters)
+			const enemyPositions = getComponentData(chunkId, position)
+			const enemyIntents = getComponentData(chunkId, movementIntent)
+			const enemyAIParams = getComponentData(chunkId, aiParameters)
 
-			const activeCount = this.getIndicesFromMask(this.isActiveMaskId, chunkId, this.scratchBuffer)
+			const activeCount = getIndicesFromMask(isActiveMaskId, chunkId, scratchBuffer)
 			for (let j = 0; j < activeCount; j++) {
-				const indexInChunk = this.scratchBuffer[j]
+				const indexInChunk = scratchBuffer[j]
 
 				const seekX = playerX - enemyPositions.x[indexInChunk]
 				const seekY = playerY - enemyPositions.y[indexInChunk]
@@ -108,7 +90,7 @@ export class EnemyAISystem {
 				const length = Math.sqrt(seekX * seekX + seekY * seekY)
 
 				// This is a branchless way to get 0 if length is less than stop distance.
-				const shouldMove = Number(length > this.stopDistance)
+				const shouldMove = Number(length > stopDistance)
 
 				// Add a small epsilon to length to prevent division by zero. It's possible for the player to move
 				// on top of a stationary enemy, causing length to become zero.
@@ -170,5 +152,5 @@ export class EnemyAISystem {
 				enemyIntents.desiredY[indexInChunk] = rotatedY * shouldMove
 			}
 		}
-	}
-}
+	},
+})

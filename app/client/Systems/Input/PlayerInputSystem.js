@@ -3,77 +3,54 @@ const { eventEmitter } = await import(`@core/Classes/EventEmitter.js`)
 const { engine } = await import(`@client/Engine.js`)
 const { ecs, uiManager } = engine.getManagers()
 
+import { getQuery, getComponentData, getChunkSize } from '@core/systemAPI.js'
+
 const { playerTag, movementIntent, shootingIntent } = ecs.getComponentIDs()
 
 /**
- * Handles all player inputs for continuous actions like movement and firing.
- * This system acts as a bridge between the abstract input events and the ECS world.
- * It translates raw input events into component data changes for the player entity.
+ * PlayerInputSystem — handles all player inputs for continuous actions (movement,
+ * firing). Acts as a bridge between abstract input events and the ECS world: it
+ * translates raw input events into component-data changes on the player entity.
  */
-export class PlayerInputSystem {
-	static dependencies = {
-		update: {
-			reads: [movementIntent],
-			writes: [movementIntent, shootingIntent],
-		},
-	}
 
-	async init() {
-		this.playerQuery = this.getQuery({
+let playerQuery = null
+let playerId = 0n
+const inputState = {
+	moveLeft: false,
+	moveRight: false,
+	moveUp: false,
+	moveDown: false,
+	mainAttack: false,
+}
+let continuousActions = null
+let continuousActionHandlers = null
+
+ecs.registerTask({
+	name: 'PlayerInput Init',
+	frequency: 'init',
+	type: 'main_thread',
+	function: () => {
+		playerQuery = getQuery({
 			with: [playerTag, movementIntent, shootingIntent],
 		})
 
-		this.inputState = {
-			moveLeft: false,
-			moveRight: false,
-			moveUp: false,
-			moveDown: false,
-			mainAttack: false,
-		}
+		playerId = playerQuery.getSingleEntity()
 
-		this.playerId = this.playerQuery.getSingleEntity()
+		if (!playerId) console.error('PlayerInputSystem: Could not find player entity during initialization.')
+		setupEventListeners()
+	},
+})
 
-		if (!this.playerId) console.error('PlayerInputSystem: Could not find player entity during initialization.')
-		this.setupEventListeners()
-	}
+ecs.registerTask({
+	name: 'PlayerInput',
+	frequency: 'logic',
+	type: 'main_thread',
+	reads: [movementIntent],
+	writes: [movementIntent, shootingIntent],
+	function: ({ deltaTime }) => {
+		if (!playerId) return
 
-	destroy() {
-		// Unregister all event listeners to prevent memory leaks on HMR.
-		if (this.continuousActionHandlers) {
-			for (const [action] of Object.entries(this.continuousActions)) {
-				eventEmitter.off(`Input ${action}`, this.continuousActionHandlers[action])
-			}
-		}
-	}
-
-	setupEventListeners() {
-		// Cache the handlers so they can be removed correctly in destroy().
-		this.continuousActions = {
-			Forward: 'moveUp',
-			Backward: 'moveDown',
-			Left: 'moveLeft',
-			Right: 'moveRight',
-			MainAttack: 'mainAttack',
-		}
-
-		this.continuousActionHandlers = {}
-		for (const [action, stateKey] of Object.entries(this.continuousActions)) {
-			const handler = event => {
-				this.inputState[stateKey] = event.isActive
-			}
-			this.continuousActionHandlers[action] = handler
-			eventEmitter.on(`Input ${action}`, handler)
-		}
-	}
-
-	update({ deltaTime }) {
-		if (!this.playerId) return
-
-		this._processContinuousInputs()
-	}
-
-	_processContinuousInputs() {
-		const { moveLeft, moveRight, moveUp, moveDown, mainAttack } = this.inputState
+		const { moveLeft, moveRight, moveUp, moveDown, mainAttack } = inputState
 
 		let intentX = 0
 		if (moveLeft && !moveRight) intentX = -1
@@ -91,17 +68,17 @@ export class PlayerInputSystem {
 
 		const mainAttackIntent = mainAttack ? 1 : 0
 
-		const playerChunkIds = this.playerQuery.getChunks()
+		const playerChunkIds = playerQuery.getChunks()
 		for (let i = 0; i < playerChunkIds.length; i++) {
 			const chunkId = playerChunkIds[i]
-			const movementIntents = this.getComponentData(chunkId, movementIntent)
-			const shootingIntents = this.getComponentData(chunkId, shootingIntent)
+			const movementIntents = getComponentData(chunkId, movementIntent)
+			const shootingIntents = getComponentData(chunkId, shootingIntent)
 
 			const intentsX = movementIntents.desiredX
 			const intentsY = movementIntents.desiredY
 			const actionsIntent = shootingIntents.shootingIntent
 
-			for (let j = 0; j < this.getChunkSize(chunkId); j++) {
+			for (let j = 0; j < getChunkSize(chunkId); j++) {
 				// Since this is a high-volatility system for a singleton, we can
 				// perform an unconditional write to keep the loop branchless and simple.
 				intentsX[j] = intentX
@@ -109,5 +86,25 @@ export class PlayerInputSystem {
 				actionsIntent[j] = mainAttackIntent
 			}
 		}
+	},
+})
+
+function setupEventListeners() {
+	// Cache the handlers so they can be removed correctly in destroy().
+	continuousActions = {
+		Forward: 'moveUp',
+		Backward: 'moveDown',
+		Left: 'moveLeft',
+		Right: 'moveRight',
+		MainAttack: 'mainAttack',
+	}
+
+	continuousActionHandlers = {}
+	for (const [action, stateKey] of Object.entries(continuousActions)) {
+		const handler = event => {
+			inputState[stateKey] = event.isActive
+		}
+		continuousActionHandlers[action] = handler
+		eventEmitter.on(`Input ${action}`, handler)
 	}
 }

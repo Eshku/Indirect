@@ -1,6 +1,6 @@
 import { MASK_PARTS } from '../EntityManager/EntityManager.js'
 
-//! Cancelled.
+// Cancelled.
 
 /**
  * The maximum number of events the journal can hold before the circular buffer

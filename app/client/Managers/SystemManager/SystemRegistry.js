@@ -26,12 +26,11 @@ class SystemRegistry {
 	 * @param {Map<string, object>} systemModules - A map of loaded system modules from systemLoader.
 	 */
 	registerSystemClasses(systemModules) {
+		//! dead
 		for (const [name, module] of systemModules.entries()) {
 			const SystemClass = module[name]
 			if (SystemClass && typeof SystemClass === 'function') {
 				this.systemClasses.set(name, SystemClass)
-			} else {
-				console.error(`SystemRegistry: Could not find system class export "${name}" in its module.`)
 			}
 		}
 	}
