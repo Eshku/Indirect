@@ -74,7 +74,7 @@ ecs.registerTask({
 		camera.x = positionArrays.x[0]
 		camera.y = -positionArrays.y[0]
 
-		const gameContainer = layerManager.getLayer('gameContainer')
+		const gameContainer = layerManager.getLayer('GAME')
 		gameContainer.scale.set(camera.zoom)
 
 		gameContainer.x = Math.round(screenWidth / 2 - camera.x * camera.zoom)
@@ -124,7 +124,7 @@ ecs.registerTask({
 			starfieldSprite.tilePosition.set(tilePosX, tilePosY)
 		}
 
-		const gameContainer = layerManager.getLayer('gameContainer')
+		const gameContainer = layerManager.getLayer('GAME')
 		gameContainer.scale.set(camera.zoom)
 
 		// Container's position is calculated to keep the camera's world point at the center of the screen, adjusted for zoom.

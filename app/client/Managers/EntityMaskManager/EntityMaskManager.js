@@ -6,12 +6,8 @@ const { getConstantsForProperty } = await import(`@managers/ComponentManager/Com
 
 /* Turns O(N) problems into O(K) problems (where K is the count of relevant entities). */
 
-//! only useful when need to filter out small subset,
-//! bypassing archetype churn,
+//! only useful when need to filter out small subset, bypassing archetype churn,
 //! where ~<10% entities needs to be processed.
-
-//! Performance at scale needs to be revisited
-//! custom bitmask-oriented implementation of a LSM Tree?
 
 //! Make part of query as enabled:[componentID]? but then who "turns off the lights?" check each time we disable? nah.
 //! so many fun things could be applied only for entity-level iterations, yet they do not allow chunk-level optimizations.
@@ -29,6 +25,9 @@ export class EntityMaskManager {
 		this.maskSetIdCounter = 0
 		this.nameToId = new Map()
 		this.componentToEnableMaskId = new Map()
+		this.maskSetsByArchetype = [] // Array<Array<number>>: maskSetIds matching each archetypeId
+		this._archetypeIndexGen = 0 // cache invalidation generation counter
+		this._archetypeIndexGenByArchetype = [] // generation at which each archetype's list was computed
 		this.initialStateMap = new Map() // Map<typeId, Map<propName, Map<value, maskId>>>
 
 		// --- Pre-allocated structures for performance ---
@@ -190,7 +189,11 @@ export class EntityMaskManager {
 		}
 		this.nameToId.set(name, maskSetId)
 
-		// No back-filling. All allocation is now reactive via handleChunkCreated.
+		// No back-filling. Allocation is now lazy: bitmaps are allocated on first write
+		// via _ensureMaskAllocated, not eagerly per chunk.
+		// Invalidate the archetype mask index so newly created masks are picked up
+		// on the next archetype lookup.
+		this._archetypeIndexGen++
 		return maskSetId
 	}
 
@@ -198,11 +201,8 @@ export class EntityMaskManager {
 
 	setBit(maskSetId, chunkId, indexInChunk) {
 		const maskSet = this.maskSets[maskSetId]
+		this._ensureMaskAllocated(maskSet, chunkId)
 		const mask = maskSet.masksByChunk[chunkId]
-		// If `mask` is undefined, it means this mask was not allocated for this chunk.
-		// This is a developer error, either because the allocation rule is wrong, or a stale
-		// chunkId is being used. The following line will intentionally throw a TypeError,
-		// which is the desired behavior to catch such errors. A silent failure would hide bugs.
 
 		const wordIndex = indexInChunk >>> 5
 		const bitInWord = 1 << (indexInChunk & 31)
@@ -213,11 +213,8 @@ export class EntityMaskManager {
 		const chunkId = this.entityManager.getEntityChunkId(entityId)
 		const indexInChunk = this.entityManager.getEntityIndexInChunk(entityId)
 		const maskSet = this.maskSets[maskSetId]
+		this._ensureMaskAllocated(maskSet, chunkId)
 		const mask = maskSet.masksByChunk[chunkId]
-		// If `mask` is undefined, it means this mask was not allocated for this chunk.
-		// This is a developer error, either because the allocation rule is wrong, or a stale
-		// chunkId is being used. The following line will intentionally throw a TypeError,
-		// which is the desired behavior to catch such errors. A silent failure would hide bugs.
 
 		const wordIndex = indexInChunk >>> 5
 		const bitInWord = 1 << (indexInChunk & 31)
@@ -227,10 +224,7 @@ export class EntityMaskManager {
 	clearBit(maskSetId, chunkId, indexInChunk) {
 		const maskSet = this.maskSets[maskSetId]
 		const mask = maskSet.masksByChunk[chunkId]
-		// If `mask` is undefined, it means this mask was not allocated for this chunk.
-		// This is a developer error, either because the allocation rule is wrong, or a stale
-		// chunkId is being used. The following line will intentionally throw a TypeError,
-		// which is the desired behavior to catch such errors. A silent failure would hide bugs.
+		if (!mask) return // Nothing was ever set for this chunk; nothing to clear.
 
 		const wordIndex = indexInChunk >>> 5
 		const bitInWord = 1 << (indexInChunk & 31)
@@ -242,10 +236,7 @@ export class EntityMaskManager {
 		const indexInChunk = this.entityManager.getEntityIndexInChunk(entityId)
 		const maskSet = this.maskSets[maskSetId]
 		const mask = maskSet.masksByChunk[chunkId]
-		// If `mask` is undefined, it means this mask was not allocated for this chunk.
-		// This is a developer error, either because the allocation rule is wrong, or a stale
-		// chunkId is being used. The following line will intentionally throw a TypeError,
-		// which is the desired behavior to catch such errors. A silent failure would hide bugs.
+		if (!mask) return // Nothing was ever set for this chunk; nothing to clear.
 
 		const wordIndex = indexInChunk >>> 5
 		const bitInWord = 1 << (indexInChunk & 31)
@@ -255,10 +246,7 @@ export class EntityMaskManager {
 	isBitSet(maskSetId, chunkId, indexInChunk) {
 		const maskSet = this.maskSets[maskSetId]
 		const mask = maskSet.masksByChunk[chunkId]
-		// If `mask` is undefined, it means this mask was not allocated for this chunk.
-		// This is a developer error. The following line will intentionally throw a TypeError.
-		// A silent `return false` was removed because it can hide bugs where a system
-		// operates on a stale entity location.
+		if (!mask) return false // Nothing was ever set for this chunk; bit is not set.
 
 		const wordIndex = indexInChunk >>> 5
 		const bitInWord = 1 << (indexInChunk & 31)
@@ -267,8 +255,6 @@ export class EntityMaskManager {
 		return (word & bitInWord) !== 0
 	}
 
-	// --- Query API ---
-
 	getIndicesFromMask(maskSetId, chunkId, outBuffer) {
 		const maskSet = this.maskSets[maskSetId]
 		// If `maskSet` is undefined, it's likely because `maskSetId` was undefined.
@@ -276,9 +262,7 @@ export class EntityMaskManager {
 		// declared as `isEnableable` in its schema. The following line will then throw
 		// a native TypeError, which is the desired behavior to signal a developer error.
 		const mask = maskSet.masksByChunk[chunkId]
-		// If `mask` is undefined, it means this mask was not allocated for this chunk.
-		// This is a developer error. The following line will intentionally throw a TypeError.
-		// A silent `return 0` was removed because it can hide bugs.
+		if (!mask) return 0 // Nothing was ever set for this chunk; no matching indices.
 
 		const size = entityStore.chunkSizes[chunkId]
 		let count = 0
@@ -324,12 +308,9 @@ export class EntityMaskManager {
 	}
 
 	handleChunkCreated = (chunkId, archetypeId) => {
-		for (let maskSetId = 0; maskSetId < this.maskSetIdCounter; maskSetId++) {
-			const maskSet = this.maskSets[maskSetId]
-			if (archetypeMatches(archetypeId, maskSet.allocationRule)) {
-				this._allocateMaskForChunk(maskSet, chunkId)
-			}
-		}
+		// Allocation is now lazy: bitmaps are allocated on first write via
+		// _ensureMaskAllocated. This avoids allocating per-chunk bitmaps for masks
+		// that never have any members (Problem 3: memory duplication).
 	}
 
 	_buildAllocationRule(ruleDef) {
@@ -351,6 +332,58 @@ export class EntityMaskManager {
 		return rule
 	}
 
+	/**
+	 * Returns the list of maskSetIds whose allocation rule matches the given archetype.
+	 * Results are cached per archetype and invalidated when a new mask is created.
+	 * Both returned lists are sorted ascending by maskSetId (iteration order in createMask).
+	 * @private
+	 */
+	_getMaskSetsForArchetype(archetypeId) {
+		if (this._archetypeIndexGenByArchetype[archetypeId] === this._archetypeIndexGen) {
+			return this.maskSetsByArchetype[archetypeId]
+		}
+		const list = []
+		for (let maskSetId = 0; maskSetId < this.maskSetIdCounter; maskSetId++) {
+			const maskSet = this.maskSets[maskSetId]
+			if (archetypeMatches(archetypeId, maskSet.allocationRule)) {
+				list.push(maskSetId)
+			}
+		}
+		this.maskSetsByArchetype[archetypeId] = list
+		this._archetypeIndexGenByArchetype[archetypeId] = this._archetypeIndexGen
+		return list
+	}
+
+	/**
+	 * Returns the deduplicated, sorted union of maskSetIds matching either the old or new archetype.
+	 * Used to gate move/swap hooks so only relevant masks are touched per entity transition.
+	 * @private
+	 */
+	_getRelevantMaskSetIds(oldArchetypeId, newArchetypeId) {
+		const oldList = this._getMaskSetsForArchetype(oldArchetypeId)
+		const newList = this._getMaskSetsForArchetype(newArchetypeId)
+		const result = []
+		let oi = 0
+		let ni = 0
+		while (oi < oldList.length || ni < newList.length) {
+			let maskId
+			if (ni >= newList.length) {
+				maskId = oldList[oi++]
+			} else if (oi >= oldList.length) {
+				maskId = newList[ni++]
+			} else if (oldList[oi] < newList[ni]) {
+				maskId = oldList[oi++]
+			} else if (newList[ni] < oldList[oi]) {
+				maskId = newList[ni++]
+			} else {
+				maskId = oldList[oi++]
+				ni++
+			}
+			result.push(maskId)
+		}
+		return result
+	}
+
 	_allocateMaskForChunk(maskSet, chunkId) {
 		const capacity = entityStore.chunkCapacities[chunkId]
 
@@ -359,10 +392,28 @@ export class EntityMaskManager {
 		maskSet.masksByChunk[chunkId] = new Uint32Array(buffer)
 	}
 
+	/**
+	 * Ensures a mask bitmap exists for the given chunk, allocating it lazily on first use.
+	 * No-op if already allocated.
+	 * @private
+	 */
+	_ensureMaskAllocated(maskSet, chunkId) {
+		if (maskSet.masksByChunk[chunkId]) return
+		this._allocateMaskForChunk(maskSet, chunkId)
+	}
+
 	handleChunkDestroyed = chunkId => {
-		for (let maskSetId = 0; maskSetId < this.maskSetIdCounter; maskSetId++) {
+		const archetypeId = entityStore.chunkArchetypeIds[chunkId]
+		if (!archetypeId) return // No archetype, no masks allocated for this chunk.
+
+		// Only masks matching this chunk's archetype could have a bitmap here.
+		// With lazy allocation most are already undefined, but we still avoid
+		// iterating every registered mask set (Problem 2).
+		const relevantMasks = this._getMaskSetsForArchetype(archetypeId)
+		for (let m = 0; m < relevantMasks.length; m++) {
+			const maskSet = this.maskSets[relevantMasks[m]]
 			// Just dereference buffer for GC.
-			this.maskSets[maskSetId].masksByChunk[chunkId] = undefined
+			maskSet.masksByChunk[chunkId] = undefined
 		}
 	}
 
@@ -378,12 +429,13 @@ export class EntityMaskManager {
 		const oldIndex = oldLocation.indexInChunk
 		const newIndex = newLocation.indexInChunk
 
-		for (let maskSetId = 0; maskSetId < this.maskSetIdCounter; maskSetId++) {
-			const maskSet = this.maskSets[maskSetId]
-			const oldMask = maskSet.masksByChunk[oldChunkId]
-			const newMask = maskSet.masksByChunk[newChunkId]
+		const oldArchetypeId = entityStore.chunkArchetypeIds[oldChunkId]
+		const newArchetypeId = entityStore.chunkArchetypeIds[newChunkId]
+		const relevantMasks = this._getRelevantMaskSetIds(oldArchetypeId, newArchetypeId)
 
-			if (!newMask) continue
+		for (let m = 0; m < relevantMasks.length; m++) {
+			const maskSet = this.maskSets[relevantMasks[m]]
+			const oldMask = maskSet.masksByChunk[oldChunkId]
 
 			let isSet = false
 			if (oldMask) {
@@ -396,9 +448,16 @@ export class EntityMaskManager {
 			const newWordIndex = newIndex >>> 5
 			const newBitInWord = 1 << (newIndex & 31)
 			if (isSet) {
+				this._ensureMaskAllocated(maskSet, newChunkId)
+				const newMask = maskSet.masksByChunk[newChunkId]
 				newMask[newWordIndex] |= newBitInWord
 			} else {
-				newMask[newWordIndex] &= ~newBitInWord
+				const newMask = maskSet.masksByChunk[newChunkId]
+				if (newMask) {
+					newMask[newWordIndex] &= ~newBitInWord
+				}
+				// If no bitmap exists, bit is already 0 (SharedArrayBuffer is zero-initialized).
+				// No allocation needed.
 			}
 		}
 	}
@@ -450,13 +509,14 @@ export class EntityMaskManager {
 				batchEnd++
 			}
 
-			// Now, for this specific chunk-to-chunk move, iterate through all mask sets.
-			for (let maskSetId = 0; maskSetId < this.maskSetIdCounter; maskSetId++) {
-				const maskSet = this.maskSets[maskSetId]
-				const oldMask = maskSet.masksByChunk[oldChunkId]
-				const newMask = maskSet.masksByChunk[newChunkId]
+			const oldArchetypeId = entityStore.chunkArchetypeIds[oldChunkId]
+			const newArchetypeId = entityStore.chunkArchetypeIds[newChunkId]
+			const relevantMasks = this._getRelevantMaskSetIds(oldArchetypeId, newArchetypeId)
 
-				if (!newMask) continue
+			// Now, for this specific chunk-to-chunk move, iterate through relevant mask sets only.
+			for (let m = 0; m < relevantMasks.length; m++) {
+				const maskSet = this.maskSets[relevantMasks[m]]
+				const oldMask = maskSet.masksByChunk[oldChunkId]
 
 				for (let j = i; j < batchEnd; j++) {
 					const oldIndex = this._batchMoveOldIndices[j]
@@ -470,8 +530,17 @@ export class EntityMaskManager {
 					}
 					const newWordIndex = newIndex >>> 5,
 						newBitInWord = 1 << (newIndex & 31)
-					if (isSet) newMask[newWordIndex] |= newBitInWord
-					else newMask[newWordIndex] &= ~newBitInWord
+					if (isSet) {
+						this._ensureMaskAllocated(maskSet, newChunkId)
+						const newMask = maskSet.masksByChunk[newChunkId]
+						newMask[newWordIndex] |= newBitInWord
+					} else {
+						const newMask = maskSet.masksByChunk[newChunkId]
+						if (newMask) {
+							newMask[newWordIndex] &= ~newBitInWord
+						}
+						// If no bitmap exists, bit is already 0 (SharedArrayBuffer is zero-initialized).
+					}
 				}
 			}
 			i = batchEnd
@@ -510,14 +579,14 @@ export class EntityMaskManager {
 			const oldChunkId = key >> 16
 			const newChunkId = key & 0xffff
 
-			// Now, for this specific chunk-to-chunk move, iterate through all mask sets.
-			for (let maskSetId = 0; maskSetId < this.maskSetIdCounter; maskSetId++) {
-				const maskSet = this.maskSets[maskSetId]
-				const oldMask = maskSet.masksByChunk[oldChunkId]
-				const newMask = maskSet.masksByChunk[newChunkId]
+			const oldArchetypeId = entityStore.chunkArchetypeIds[oldChunkId]
+			const newArchetypeId = entityStore.chunkArchetypeIds[newChunkId]
+			const relevantMasks = this._getRelevantMaskSetIds(oldArchetypeId, newArchetypeId)
 
-				// If the destination chunk doesn't have this mask, there's nothing to do.
-				if (!newMask) continue
+			// Now, for this specific chunk-to-chunk move, iterate through relevant mask sets only.
+			for (let m = 0; m < relevantMasks.length; m++) {
+				const maskSet = this.maskSets[relevantMasks[m]]
+				const oldMask = maskSet.masksByChunk[oldChunkId]
 
 				for (let i = 0; i < oldIndices.length; i++) {
 					const oldIndex = oldIndices[i]
@@ -540,8 +609,17 @@ export class EntityMaskManager {
 					// Now, write the correct state to the new location.
 					const newWordIndex = newIndex >>> 5
 					const newBitInWord = 1 << (newIndex & 31)
-					if (isSet) Atomics.or(newMask, newWordIndex, newBitInWord)
-					else Atomics.and(newMask, newWordIndex, ~newBitInWord)
+					if (isSet) {
+						this._ensureMaskAllocated(maskSet, newChunkId)
+						const newMask = maskSet.masksByChunk[newChunkId]
+						Atomics.or(newMask, newWordIndex, newBitInWord)
+					} else {
+						const newMask = maskSet.masksByChunk[newChunkId]
+						if (newMask) {
+							Atomics.and(newMask, newWordIndex, ~newBitInWord)
+						}
+						// If no bitmap exists, bit is already 0 (SharedArrayBuffer is zero-initialized).
+					}
 				}
 			}
 		}
@@ -554,9 +632,12 @@ export class EntityMaskManager {
 	handleEntitiesSwapped = (chunkId, swapCount, oldIndices, newIndices) => {
 		if (swapCount === 0) return
 
-		// By iterating through mask sets first, we reduce redundant lookups and improve cache coherency.
-		for (let maskSetId = 0; maskSetId < this.maskSetIdCounter; maskSetId++) {
-			const maskSet = this.maskSets[maskSetId]
+		const archetypeId = entityStore.chunkArchetypeIds[chunkId]
+		const relevantMasks = this._getMaskSetsForArchetype(archetypeId)
+
+		// By iterating through relevant mask sets first, we reduce redundant lookups and improve cache coherency.
+		for (let m = 0; m < relevantMasks.length; m++) {
+			const maskSet = this.maskSets[relevantMasks[m]]
 			const mask = maskSet.masksByChunk[chunkId]
 			if (!mask) continue
 

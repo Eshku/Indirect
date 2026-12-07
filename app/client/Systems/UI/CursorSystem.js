@@ -42,7 +42,7 @@ ecs.registerTask({
 
 		pixiApp = gameManager.getApp()
 		renderer = pixiApp.renderer
-		cursorLayer = layerManager.getLayer('cursor')
+		cursorLayer = layerManager.getLayer('CURSOR')
 
 		if (!pixiApp || !cursorLayer) {
 			throw new Error('CursorSystem: PIXI.Application instance and cursor layer are required.')

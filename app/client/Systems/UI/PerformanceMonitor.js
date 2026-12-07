@@ -44,7 +44,6 @@ export class PerformanceMonitor {
 		this.pinnedSeparator = null
 		this.lastProcessedStats = null
 		this.pinnedSystems = new Set() // Tasks to always show at the top.
-		this.expandedSystems = new Set() // Tasks whose detailed view is open.
 		this.topUnpinnedSystems = [] // Cache of task names to display in the unpinned list.
 		this.timeAccumulator = 0
 		this.listUpdateAccumulator = 0
@@ -188,7 +187,6 @@ export class PerformanceMonitor {
 		style.innerHTML = `
             #performance-monitor .system-row.pinned { background-color: rgba(255, 255, 100, 0.1); }
             #performance-monitor .system-row.breaching { color: #ff6b6b; }
-            #performance-monitor .detail-row { display: none; background-color: rgba(255, 255, 255, 0.05); padding-left: 20px; font-style: italic; }
         `
 		document.head.appendChild(style)
 	}
@@ -328,40 +326,17 @@ export class PerformanceMonitor {
 			// Calculate stats from the remaining (current window) history.
 			let totalTime = 0
 			let maxTime = 0
-			let totalUpdate = 0,
-				totalSchedule = 0,
-				totalProcess = 0,
-				maxUpdate = 0,
-				maxSchedule = 0,
-				maxProcess = 0
 			for (const record of systemHistory) {
 				totalTime += record.time
 				if (record.time > maxTime) {
 					maxTime = record.time
 				}
-				if (typeof record.details === 'object') {
-					const { update = 0, schedule = 0, process = 0 } = record.details
-					totalUpdate += update
-					totalSchedule += schedule
-					totalProcess += process
-					if (update > maxUpdate) maxUpdate = update
-					if (schedule > maxSchedule) maxSchedule = schedule
-					if (process > maxProcess) maxProcess = process
-				}
 			}
 			const avgTime = totalTime / systemHistory.length
-			const avgUpdate = totalUpdate / systemHistory.length
-			const avgSchedule = totalSchedule / systemHistory.length
-			const avgProcess = totalProcess / systemHistory.length
 			processedStats[systemName] = {
 				avg: avgTime,
 				max: maxTime,
 				count: systemHistory.length,
-				details: {
-					update: { avg: avgUpdate, max: maxUpdate },
-					schedule: { avg: avgSchedule, max: maxSchedule },
-					process: { avg: avgProcess, max: maxProcess },
-				},
 			}
 		}
 		const rendererStats = processedStats['Render']
@@ -402,30 +377,17 @@ export class PerformanceMonitor {
 		}
 	}
 	_updateSystemRow(rowElements, system) {
-		const { name, avg, max, details } = system
-		const { container, name: nameEl, avg: avgEl, max: maxEl, detailRows } = rowElements
+		const { name, avg, max } = system
+		const { container, name: nameEl, avg: avgEl, max: maxEl } = rowElements
 		const isBreaching = max >= BREACHING_THRESHOLD_MS
 		const isPinned = this.pinnedSystems.has(name)
-		const isExpanded = this.expandedSystems.has(name)
 		container.dataset.systemName = name
-		container.title = `${name} (L-Click to expand, R-Click to ${isPinned ? 'unpin' : 'pin'})`
+		container.title = `${name} (Click to ${isPinned ? 'unpin' : 'pin'})`
 		container.classList.toggle('pinned', isPinned)
 		container.classList.toggle('breaching', isBreaching)
 		nameEl.textContent = name
 		avgEl.textContent = avg.toFixed(3)
 		maxEl.textContent = max.toFixed(3)
-		this._updateDetailRow(detailRows.update, 'Update', details.update, isExpanded)
-		this._updateDetailRow(detailRows.schedule, 'Schedule', details.schedule, isExpanded)
-		this._updateDetailRow(detailRows.process, 'Process', details.process, isExpanded)
-	}
-	_updateDetailRow(detailRow, label, value, isExpanded) {
-		if (value.avg > 0 && isExpanded) {
-			detailRow.container.style.display = 'flex'
-			detailRow.avg.textContent = value.avg.toFixed(3)
-			detailRow.max.textContent = value.max.toFixed(3)
-		} else {
-			detailRow.container.style.display = 'none'
-		}
 	}
 	_renderSystemsList(systemsStats) {
 		if (!this.systemsListBody) return
@@ -443,7 +405,6 @@ export class PerformanceMonitor {
 			name,
 			avg: data.avg,
 			max: data.max,
-			details: data.details,
 		}))
 		const pinned = []
 		const unpinned = []
@@ -504,9 +465,6 @@ export class PerformanceMonitor {
 		for (const [name, row] of this.systemRowElements.entries()) {
 			if (!activeSystemNames.has(name)) {
 				row.container.remove()
-				row.detailRows.update.container.remove()
-				row.detailRows.schedule.container.remove()
-				row.detailRows.process.container.remove()
 				this.systemRowElements.delete(name)
 			}
 		}
@@ -514,12 +472,7 @@ export class PerformanceMonitor {
 		const desiredNodes = []
 		const addSystemNodes = system => {
 			const row = this.systemRowElements.get(system.name)
-			desiredNodes.push(
-				row.container,
-				row.detailRows.update.container,
-				row.detailRows.schedule.container,
-				row.detailRows.process.container,
-			)
+			desiredNodes.push(row.container)
 		}
 		pinned.forEach(addSystemNodes)
 		if (pinned.length > 0 && unpinnedToDisplay.length > 0) {
@@ -639,21 +592,6 @@ export class PerformanceMonitor {
 			const row = event.target.closest('[data-system-name]')
 			if (row) {
 				const systemName = row.dataset.systemName
-				if (this.expandedSystems.has(systemName)) {
-					this.expandedSystems.delete(systemName)
-				} else {
-					this.expandedSystems.add(systemName)
-				}
-				if (this.lastProcessedStats) {
-					this._renderSystemsList(this.lastProcessedStats)
-				}
-			}
-		})
-		systemsListContainer.addEventListener('contextmenu', event => {
-			event.preventDefault()
-			const row = event.target.closest('[data-system-name]')
-			if (row) {
-				const systemName = row.dataset.systemName
 				if (this.pinnedSystems.has(systemName)) {
 					this.unpin(systemName)
 				} else {
@@ -705,12 +643,7 @@ export class PerformanceMonitor {
 		const avg = this._createStyledElement('span', { flex: 1, textAlign: 'right' })
 		const max = this._createStyledElement('span', { flex: 1, textAlign: 'right' })
 		container.append(name, avg, max)
-		const detailRows = {
-			update: this._createDetailRowElements('Update'),
-			schedule: this._createDetailRowElements('Schedule'),
-			process: this._createDetailRowElements('Process'),
-		}
-		return { container, name, avg, max, detailRows }
+		return { container, name, avg, max }
 	}
 	_createRowElements(labelText, isBold = false) {
 		const container = this._createStyledElement('div', {
@@ -720,24 +653,6 @@ export class PerformanceMonitor {
 			gap: '10px',
 			fontWeight: isBold ? 'bold' : 'normal',
 		})
-		const name = this._createStyledElement('span', { flex: 2, textAlign: 'left' })
-		name.innerHTML = labelText
-		const avg = this._createStyledElement('span', { flex: 1, textAlign: 'right' })
-		const max = this._createStyledElement('span', { flex: 1, textAlign: 'right' })
-		container.append(name, avg, max)
-		return { container, name, avg, max }
-	}
-	_createDetailRowElements(labelText) {
-		const container = this._createStyledElement('div', {
-			display: 'none',
-			justifyContent: 'space-between',
-			alignItems: 'center',
-			gap: '10px',
-			padding: '1px 2px 1px 20px',
-			fontStyle: 'italic',
-			color: '#ccc',
-		})
-		container.classList.add('detail-row')
 		const name = this._createStyledElement('span', { flex: 2, textAlign: 'left' })
 		name.innerHTML = labelText
 		const avg = this._createStyledElement('span', { flex: 1, textAlign: 'right' })
@@ -767,7 +682,6 @@ export class PerformanceMonitor {
 		this.systemRowElements = null
 		this.pinnedSeparator = null
 		this.pinnedSystems.clear()
-		this.expandedSystems.clear()
 		this.history = {}
 		this.untrackedSystems.clear()
 		this.trackedTimingKeys.length = 0

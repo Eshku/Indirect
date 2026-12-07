@@ -31,7 +31,7 @@ let isDeadMaskId = getMaskId('isDead')
 let scratchBuffer = createScratchBuffer()
 
 ecs.registerTask({
-	name: 'ProjectileLifetime',
+	name: 'ProjLifetime',
 	frequency: 'logic',
 	type: 'main_thread',
 	reads: [velocity, range],

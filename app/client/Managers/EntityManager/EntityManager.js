@@ -35,10 +35,6 @@ import { computeResizeCapacity } from '../../Core/ResizeStrategy.js'
  *         optimized for fast structural changes (e.g., adding/removing components) and efficient memory pooling.
  */
 
-// --- Reactivity Tier Configuration ---
-// These constants define the structure of the LSM-Tree for dirty tracking.
-export const DIRTY_HISTORY_LENGTH = 256 // MUST be a power of two for efficient modulo.
-
 import { MAX_COMPONENTS, MASK_PARTS } from '../ComponentManager/ComponentSchema.js'
 export const MAX_ARCHETYPES = 4096 // Maximum number of unique archetypes
 export const MAX_CHUNKS = 65536 // Maximum number of chunks
@@ -210,10 +206,6 @@ export class EntityManager {
 		this._fillerBlockStarts = new Uint16Array(this._fillerBlockCapacity)
 		this._fillerBlockCounts = new Uint16Array(this._fillerBlockCapacity)
 		this._isRemovedScratch = new Uint8Array(MAX_CHUNK_CAPACITY)
-
-		// --- Reusable buffers for getDirty ---
-		this._getDirtyScratchMeta = new Uint32Array(Math.ceil(MAX_CHUNK_CAPACITY / 32 / 32))
-		this._getDirtyScratchRelevantMasks = { data: [], meta: [] }
 
 		// --- Reusable buffers for _allocateSpaceForNEntities ---
 		this._allocatedBlockCapacity = 32 // Usually very few blocks are needed
@@ -1388,24 +1380,10 @@ export class EntityManager {
 			const oldIndex = this._swappedOldIndices[i]
 			const newIndex = this._swappedNewIndices[i]
 
-			const oldWordIndex = oldIndex >> 5
-			const oldBitInWord = 1 << (oldIndex & 31)
-			const newWordIndex = newIndex >> 5
-			const newBitInWord = 1 << (newIndex & 31)
-
 			for (const typeId of trackableIds) {
 				const reactivity = entityStore.chunkReactivityData[chunkId][typeId]
-
-				for (const dataMask of reactivity.dataMasks) {
-					const isSet = (dataMask[oldWordIndex] & oldBitInWord) !== 0 // Non-atomic read is safe here
-					if (isSet) {
-						dataMask[newWordIndex] |= newBitInWord
-					} else {
-						dataMask[newWordIndex] &= ~newBitInWord
-					}
-					// The old slot is now invalid, so its bit must be cleared.
-					dataMask[oldWordIndex] &= ~oldBitInWord
-				}
+				reactivity[newIndex] = reactivity[oldIndex]
+				reactivity[oldIndex] = 0
 			}
 		}
 
@@ -1416,14 +1394,10 @@ export class EntityManager {
 			// An index >= newSize corresponds to a slot at the end of the original
 			// chunk that is now invalid.
 			if (index >= newSize) {
-				const wordIndex = index >> 5
-				const bitInWord = 1 << (index & 31)
 				for (const typeId of trackableIds) {
 					const reactivity = entityStore.chunkReactivityData[chunkId]?.[typeId]
 					if (!reactivity) continue // Component not trackable, or no reactivity data for this chunk.
-					for (const dataMask of reactivity.dataMasks) {
-						dataMask[wordIndex] &= ~bitInWord
-					}
+					reactivity[index] = 0
 				}
 			}
 		}
@@ -2334,15 +2308,18 @@ export class EntityManager {
 				newComponentData[typeId] = propArrays
 
 				// Reuse reactivity buffers
-				const reactivityRingBuffer = oldReactivityData?.[typeId]
-				if (reactivityRingBuffer) {
+				const reactivityVersionArray = oldReactivityData?.[typeId]
+				if (reactivityVersionArray) {
 					// This component was trackable before, so it must be trackable now.
-					// We can safely reuse its buffers.
-					this._clearReactivityRingBuffer(reactivityRingBuffer)
-					newReactivityData[typeId] = reactivityRingBuffer
+					// We can safely reuse its per-entity version array. Zero it so stale
+					// versions don't carry over to the new archetype.
+					reactivityVersionArray.fill(0)
+					newReactivityData[typeId] = reactivityVersionArray
 				} else if (info.isTrackable) {
-					// This component is now trackable but wasn't before. Allocate new buffers.
-					newReactivityData[typeId] = this._allocateReactivityRingBuffer(typeId, capacity)
+					// This component is now trackable but wasn't before. Allocate new buffer.
+					newReactivityData[typeId] = new Uint32Array(
+						new SharedArrayBuffer(capacity * Uint32Array.BYTES_PER_ELEMENT),
+					)
 				}
 			} else {
 				// --- ALLOCATE PATH (Component is new to this chunk) ---
@@ -2355,7 +2332,9 @@ export class EntityManager {
 				newComponentData[typeId] = propArrays
 				// Allocate new reactivity buffers only if the component is trackable.
 				if (info.isTrackable) {
-					newReactivityData[typeId] = this._allocateReactivityRingBuffer(typeId, capacity)
+					newReactivityData[typeId] = new Uint32Array(
+						new SharedArrayBuffer(capacity * Uint32Array.BYTES_PER_ELEMENT),
+					)
 				}
 			}
 		}
@@ -2397,47 +2376,30 @@ export class EntityManager {
 	}
 
 	/**
-	 * @private
-	 */
-	_allocateReactivityRingBuffer(typeId, capacity) {
-		const words = Math.ceil(capacity / 32)
-		const metaWords = Math.ceil(words / 32)
-
-		return {
-			dataMasks: Array.from({ length: DIRTY_HISTORY_LENGTH }, () => new Uint32Array(new SharedArrayBuffer(words * 4))),
-			metaMasks: Array.from(
-				{ length: DIRTY_HISTORY_LENGTH },
-				() => new Uint32Array(new SharedArrayBuffer(metaWords * 4)),
-			),
-		}
-	}
-
-	_clearReactivityRingBuffer(reactivityRingBuffer) {
-		if (reactivityRingBuffer) {
-			for (const mask of reactivityRingBuffer.dataMasks) mask.fill(0)
-			for (const mask of reactivityRingBuffer.metaMasks) mask.fill(0)
-		}
-	}
-
-	/**
 	 * Allocates or re-allocates the shared metadata buffers for a chunk (dirty ticks, enableable masks, etc.).
 	 * @param {number} chunkId The ID of the chunk.
 	 * @param {number} capacity The capacity of the chunk.
 	 * @param {Uint16Array} componentIdArray The sorted array of component IDs for the chunk's archetype.
+	 * @param {number} componentCount The number of components in the componentIdArray.
 	 * @private
 	 */
 	_allocateChunkSharedMetadata(chunkId, capacity, componentIdArray, componentCount) {
-		// Allocate the per-component-type dirty tick buffer.
+		// Allocate the per-component-type dirty tick buffer (broad-phase, chunk-level high-water mark).
 		const count = componentCount ?? componentIdArray.length
 
-		// --- Allocate all narrow-phase reactivity buffers ---
+		// --- Allocate narrow-phase reactivity buffers ---
+		// Each trackable component gets a per-entity last-modified version array (Uint32Array[capacity]).
+		// Stores the game version at which each entity was last marked dirty. Replaces the old
+		// 256-slot ring buffer of data+meta masks to eliminate heavy per-chunk SAB allocation.
 		const reactivityData = new Array(MAX_COMPONENTS)
 		let trackableCount = 0
 		for (let i = 0; i < count; i++) {
 			const typeId = componentIdArray[i]
 			const info = Schema.componentInfo[typeId]
 			if (info.isTrackable) {
-				reactivityData[typeId] = this._allocateReactivityRingBuffer(typeId, capacity)
+				reactivityData[typeId] = new Uint32Array(
+					new SharedArrayBuffer(capacity * Uint32Array.BYTES_PER_ELEMENT),
+				)
 				trackableCount++
 			}
 		}
@@ -2520,18 +2482,7 @@ export class EntityManager {
 		if (!info.isTrackable) return // Only track if component is trackable
 
 		const reactivity = entityStore.chunkReactivityData[chunkId][componentTypeId]
-
-		const slot = version % DIRTY_HISTORY_LENGTH
-		const dataMask = reactivity.dataMasks[slot]
-		const metaMask = reactivity.metaMasks[slot]
-
-		const wordIndex = indexInChunk >> 5
-		const bitInWord = 1 << (indexInChunk & 31)
-		const metaWordIndex = wordIndex >> 5
-		const metaBitInWord = 1 << (wordIndex & 31)
-
-		dataMask[wordIndex] |= bitInWord
-		metaMask[metaWordIndex] |= metaBitInWord
+		reactivity[indexInChunk] = version
 	}
 
 	markEntityDirtyById(entityId, componentTypeId, version) {
@@ -2578,61 +2529,14 @@ export class EntityManager {
 		const size = entityStore.chunkSizes[chunkId]
 		if (size === 0) return 0
 
-		const numWords = Math.ceil(size / 32)
-		const metaWords = Math.ceil(numWords / 32)
-
-		// --- 2. Aggregate Meta-Masks ---
-		const effectiveMetaMask = this._getDirtyScratchMeta
-		effectiveMetaMask.fill(0)
-
-		// Iterate through the version range and aggregate the meta masks.
-		for (let v = lastVersion + 1; v <= currentVersion; v++) {
-			const slot = v % DIRTY_HISTORY_LENGTH
-			const metaMask = reactivity.metaMasks[slot]
-			for (let i = 0; i < metaWords; i++) {
-				effectiveMetaMask[i] |= metaMask[i] // Non-atomic read is safe here
-			}
-		}
-
 		let count = 0
-
-		// --- 3. Find Dirty Words ---
-		for (let metaWordIndex = 0; metaWordIndex < metaWords; metaWordIndex++) {
-			let metaBits = effectiveMetaMask[metaWordIndex]
-			if (metaBits === 0) continue
-
-			const metaOffset = metaWordIndex << 5
-			while (metaBits !== 0) {
-				const t = metaBits & -metaBits
-				const wordIndexInMeta = 31 - Math.clz32(t)
-				const wordIndex = metaOffset | wordIndexInMeta
-
-				if (wordIndex >= numWords) break
-
-				// --- 4. Aggregate Final Data for this Dirty Word ---
-				let effectiveDataWord = 0
-				for (let v = lastVersion + 1; v <= currentVersion; v++) {
-					const slot = v % DIRTY_HISTORY_LENGTH
-					const dataMask = reactivity.dataMasks[slot]
-					effectiveDataWord |= dataMask[wordIndex] // Non-atomic read is safe here
-				}
-
-				// --- 5. Extract Indices ---
-				if (effectiveDataWord !== 0) {
-					const entityOffset = wordIndex << 5
-					while (effectiveDataWord !== 0) {
-						const t2 = effectiveDataWord & -effectiveDataWord
-						const indexInWord = 31 - Math.clz32(t2)
-						const entityIndex = entityOffset | indexInWord
-
-						if (entityIndex >= size) break
-
-						outBuffer[count++] = entityIndex
-						effectiveDataWord ^= t2
-					}
-				}
-
-				metaBits ^= t
+		// Linear scan: an entity is dirty if its last-modified version is strictly
+		// greater than lastVersion. This is allocation-free, cache-friendly, and
+		// guarantees each change is reported only once per system (lastVersion only
+		// advances forward, never backward).
+		for (let i = 0; i < size; i++) {
+			if (reactivity[i] > lastVersion) {
+				outBuffer[count++] = i
 			}
 		}
 		return count
@@ -2650,25 +2554,8 @@ export class EntityManager {
 		const fromReactivity = entityStore.chunkReactivityData[fromChunkId][typeId]
 		const toReactivity = entityStore.chunkReactivityData[toChunkId][typeId]
 
-		const fromWordIndex = fromIndex >> 5
-		const fromBitInWord = 1 << (fromIndex & 31)
-		const toWordIndex = toIndex >> 5
-		const toBitInWord = 1 << (toIndex & 31)
-
-		for (let i = 0; i < fromReactivity.dataMasks.length; i++) {
-			const fromDataMask = fromReactivity.dataMasks[i]
-			const toDataMask = toReactivity.dataMasks[i]
-			const isSet = (fromDataMask[fromWordIndex] & fromBitInWord) !== 0 // Non-atomic read is safe here
-			if (isSet) toDataMask[toWordIndex] |= toBitInWord
-			else toDataMask[toWordIndex] &= ~toBitInWord
-		}
-		// Meta masks don't need to be copied bit-by-bit. If we move an entity,
-		// we just need to ensure the destination meta-mask word is marked as dirty.
-		const toMetaWordIndex = toWordIndex >> 5
-		const toMetaBitInWord = 1 << (toWordIndex & 31)
-		for (const metaMask of toReactivity.metaMasks) {
-			metaMask[toMetaWordIndex] |= toMetaBitInWord
-		}
+		// Copy the per-entity last-modified version to the new location.
+		toReactivity[toIndex] = fromReactivity[fromIndex]
 	}
 
 	/**

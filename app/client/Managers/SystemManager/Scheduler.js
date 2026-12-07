@@ -37,7 +37,6 @@ import {
 	FRAME_STATE_SLEEP_GENERATION_OFFSET,
 	FRAME_STATE_FRAME_GENERATION_OFFSET,
 } from './FrameStateLayout.js'
-import { systemRegistry } from './SystemRegistry.js'
 import { executionContext } from '@core/ExecutionContext.js'
 
 /**
@@ -101,6 +100,7 @@ export class Scheduler {
 
 		this._animationFrameId = null
 		this._lastTime = 0
+		this._isRunning = false
 		this.isPaused = false
 		this.app = null
 		this.renderer = null
@@ -530,7 +530,10 @@ export class Scheduler {
 			// Enforce max steps per frame to prevent spiral-of-death even with
 			// large accumulator (e.g. after tab switch). This is the hard ceiling
 			// independent of accumulator mode.
-			if (stepsThisFrame >= this.maxStepsPerFrame) break
+			if (stepsThisFrame >= this.maxStepsPerFrame) {
+				this.accumulator = 0
+				break
+			}
 			await this._runGroup('logic', this.FIXED_TIMESTEP, 0)
 
 			// --- Flush after each logic step ---
@@ -555,7 +558,7 @@ export class Scheduler {
 			const interval = 1 / freq
 			if (acc >= interval) {
 				await this._runGroup(freq, acc, 0)
-				acc = 0
+				acc -= interval
 			}
 			this.timedAccumulators.set(freq, acc)
 		}
@@ -569,7 +572,7 @@ export class Scheduler {
 		// --- 4. Pre-Render Phase (Variable Timestep with Interpolation) ---
 		// Runs every frame for smooth rendering/interpolation, regardless of logic ticks.
 		// ECS systems that prepare data for rendering (SyncTransforms, SpriteFactory, Camera, etc.)
-		const alpha = this.accumulator / this.FIXED_TIMESTEP
+		const alpha = Math.min(this.accumulator / this.FIXED_TIMESTEP, 1.0)
 		await this._runGroup('pre-render', rawDeltaTime, alpha)
 
 		// --- 5. Render Phase ---
@@ -582,7 +585,6 @@ export class Scheduler {
 		// Reset per-frame timing data for the next frame.
 		this.systemManager.clearSystemTimings()
 
-		// --- 6. Request Next Frame ---
 		this._animationFrameId = requestAnimationFrame(this._loop)
 	}
 

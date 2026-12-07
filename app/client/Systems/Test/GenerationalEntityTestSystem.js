@@ -147,7 +147,6 @@ function runGenerationalEntityTests() {
 		})
 	})
 
-	// Run all the defined tests.
 	testManager.runAllTests()
 }
 

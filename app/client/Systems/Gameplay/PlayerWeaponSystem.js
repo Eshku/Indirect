@@ -36,7 +36,7 @@ const {
 	viewable,
 	visibility,
 	spriteDescriptor,
-	layer,
+	renderLayer,
 } = ecs.getComponentIDs()
 
 const LIFECYCLE = ecs.getConstantsForProperty(lifecycleState, 'state')

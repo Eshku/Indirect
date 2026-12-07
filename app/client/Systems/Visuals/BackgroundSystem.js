@@ -43,7 +43,7 @@ ecs.registerTask({
 			height: app.screen.height,
 		})
 
-		layerManager.getLayer('backgroundContainer').addChild(tilingSprite)
+		layerManager.getLayer('BACKGROUND').addChild(tilingSprite)
 
 		// Store a reference for other systems (like CameraSystem) to use.
 		layerManager.store('starfieldSprite', tilingSprite)

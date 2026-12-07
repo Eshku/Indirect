@@ -19,7 +19,7 @@ const { getConstantsForProperty } = await import(`@managers/ComponentManager/Com
 		tint,
 		visibility,
 		trackedTestComponent,
-		layer,
+		renderLayer,
 		maskTestComponent,
 	} = componentManager.getTypeIDs()
 

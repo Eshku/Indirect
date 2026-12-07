@@ -33,7 +33,7 @@ let isActiveMaskId = getMaskId('isActive')
 let scratchBuffer = createScratchBuffer()
 
 ecs.registerTask({
-	name: 'SpawnAnimation',
+	name: 'SpawnAnim',
 	frequency: 'logic',
 	type: 'main_thread',
 	reads: [lifecycleState],

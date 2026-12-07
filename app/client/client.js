@@ -9,22 +9,22 @@ const { gameManager, assetManager, layerManager, uiManager, inputManager, ecs } 
 const setupLayers = () => {
 	// The order of layer creation determines the drawing order.
 	// Top-level layers are sorted by zIndex.
-	layerManager.addLayer('backgroundContainer', { order: 0 })
-	layerManager.addLayer('gameContainer', { order: 1 })
-	layerManager.addLayer('ui', { order: 2 })
-	layerManager.addLayer('cursor', { order: 3 })
+	layerManager.addLayer('BACKGROUND', { order: 0 })
+	layerManager.addLayer('GAME', { order: 1 })
+	layerManager.addLayer('UI', { order: 2 })
+	layerManager.addLayer('CURSOR', { order: 3 })
 
 	// Child layers are drawn in the order they are added to their parent.
-	layerManager.addLayer('pickups', { parent: 'gameContainer' })
-	layerManager.addLayer('enemies', { parent: 'gameContainer' })
-	layerManager.addLayer('projectiles', { parent: 'gameContainer' })
-	layerManager.addLayer('player', { parent: 'gameContainer' })
-	layerManager.addLayer('playerEffects', { parent: 'gameContainer' })
-	layerManager.addLayer('vfx', { parent: 'gameContainer' })
+	layerManager.addLayer('PICKUP', { parent: 'GAME' })
+	layerManager.addLayer('ENEMY', { parent: 'GAME' })
+	layerManager.addLayer('PLAYER_PROJECTILE', { parent: 'GAME' })
+	layerManager.addLayer('PLAYER', { parent: 'GAME' })
+	layerManager.addLayer('PLAYER_EFFECTS', { parent: 'GAME' })
+	layerManager.addLayer('VFX', { parent: 'GAME' })
 
-	// The debug layer should be a child of the gameContainer to move with the camera,
+	// The DEBUG layer should be a child of the GAME container to move with the camera,
 	// but added last to draw on top of all other game elements.
-	layerManager.addLayer('debugContainer', { parent: 'gameContainer' })
+	layerManager.addLayer('DEBUG', { parent: 'GAME' })
 }
 
 /**
@@ -98,4 +98,4 @@ await ecs.systemManager.initAll()
 
 Logger.end('Setup')
 
-await ecs.systemManager.startLoop()
+await ecs.systemManager.scheduler.start()

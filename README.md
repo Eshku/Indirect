@@ -19,6 +19,7 @@ Experimental, constantly changing. Expect breaking changes and bugs.
 - Priority Queue
 - GPU compute tasks.
 - HMR
+- Dynamic Graph.
 - Demo and proper documentation
 - Maybe a little bit nicer DX at some point.
 - Pray [proposal-structs](https://github.com/tc39/proposal-structs) is implemented.
@@ -305,8 +306,8 @@ const { pathfindingKernel } = ecs.getKernelIDs()
 const newId = ecs.createEntity({ position: { x: 10, y: 20 } })
 
 // Add/remove components
-ecs.addComponent(newId, 'Health', { value: 100 })
-ecs.removeComponent(newId, 'Position')
+ecs.addComponent(newId, 'health', { value: 100 })
+ecs.removeComponent(newId, 'position')
 
 // Destroy an entity or instantiate a prefab
 ecs.destroyEntity(newId)

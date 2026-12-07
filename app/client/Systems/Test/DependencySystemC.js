@@ -20,7 +20,7 @@ const query = getQuery({ with: [position, velocity, dependencyTestTag] })
 // --- Partitioner: emits one kernel job per matching chunk each visuals tick ---
 // Partitioner registered before kernel to mirror execution order.
 const PARTITION_TASK = ecs.registerTask({
-	name: 'DependencySystemC Partition',
+	name: 'DepCPartition',
 	frequency: 'pre-render',
 	type: 'partitioner',
 	reads: [dependencyTestTag],
@@ -31,7 +31,7 @@ const PARTITION_TASK = ecs.registerTask({
 
 // --- Parallel kernel: verifies B's value (456) ---
 const KERNEL_TASK = ecs.registerTask({
-	name: 'DependencySystemC Kernel',
+	name: 'DepCKernel',
 	frequency: 'pre-render',
 	type: 'kernel',
 	kernel: dependencyC,

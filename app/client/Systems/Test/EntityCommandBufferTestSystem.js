@@ -1604,15 +1604,17 @@ async function runEntityCommandBufferTests() {
 			// This causes an archetype move.
 			ecs.removeComponent(entityId, 'lifecycleState')
 
-			// The entity is now in a new chunk that does not have the lifecycleState component,
-			// so the mask should not be allocated for it.
+			// The entity is now in a new chunk that does not have the lifecycleState component.
 			const newLocation = getEntityLocation(entityId)
 			expect(newLocation.chunkId).not.toBe(oldLocation.chunkId)
 
-			// Attempting to query the mask for the new chunk should fail gracefully.
-			// The underlying masksByChunk array will be undefined for this maskId/chunkId combo.
-			// The API is designed to throw a TypeError in this case to signal a developer error.
-			expect(() => isBitSet(isActiveMaskId, newLocation.chunkId, newLocation.indexInChunk)).toThrow(TypeError)
+			// With lazy allocation, the mask bitmap may be allocated during the move (because
+			// the bit was set in the old chunk), but _clearRemovedComponentMaskBits clears it
+			// since lifecycleState was removed. So isBitSet returns false instead of throwing.
+			expect(isBitSet(isActiveMaskId, newLocation.chunkId, newLocation.indexInChunk)).toBe(
+				false,
+				'State mask bit should be cleared after the defining component is removed',
+			)
 		})
 
 		it('should handle being set twice without issue', () => {
@@ -1781,7 +1783,6 @@ async function runEntityCommandBufferTests() {
 		})
 	})
 
-	// Run all the defined tests.
 	await testManager.runAllTests()
 }
 

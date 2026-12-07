@@ -253,16 +253,16 @@ function runEntityMaskManagerTests() {
 				const newLocation = getEntityLocation(entityId)
 
 				// The mask bit for the removed component type must NOT linger at the new location.
-				// Two valid outcomes:
-				//   a) Mask is allocated at new chunk -> bit must be false (not stale)
-				//   b) Mask is not allocated (new archetype lacks maskTestComponent) -> TypeError is correct
+				// Because the bit was set before the removal, `handleEntityMoved` allocates the bitmap
+				// at the new chunk (isSet=true path) and copies the bit; `_clearRemovedComponentMaskBits`
+				// then clears it. With lazy allocation an unallocated bitmap reads as false instead of
+				// throwing, so the `if` branch is the expected outcome here.
 				const maskSet = entityMaskManager.maskSets[maskId]
 				if (maskSet && maskSet.masksByChunk[newLocation.chunkId]) {
 					expect(entityMaskManager.isBitSet(maskId, newLocation.chunkId, newLocation.indexInChunk)).toBe(false)
 				} else {
-					expect(() => entityMaskManager.isBitSet(maskId, newLocation.chunkId, newLocation.indexInChunk)).toThrow(
-						TypeError,
-					)
+					// Lazy allocation: unallocated bitmap -> bit is false, not a TypeError.
+					expect(entityMaskManager.isBitSet(maskId, newLocation.chunkId, newLocation.indexInChunk)).toBe(false)
 				}
 			})
 
@@ -355,6 +355,87 @@ function runEntityMaskManagerTests() {
 				selectedCount = entityMaskManager.getIndicesFromMask(selectedMaskId, chunkId, scratchBuffer)
 				expect(getChunkSize(chunkId)).toBe(2, 'Chunk should now contain two entities')
 				expect(selectedCount).toBe(0, 'No entities should be selected after the move and recreation')
+			})
+		})
+
+		// --- LAZY ALLOCATION TESTS ---
+		describe('Lazy Allocation', () => {
+			it('should not allocate a bitmap until the first bit is set', () => {
+				cleanup()
+
+				const allocationRule = { with: [componentA] }
+				const selectedMaskId = entityMaskManager.createMask('bitmask_test:lazy_no_alloc_until_write', allocationRule)
+				const creationPayload = compile({ componentA: {} })
+				instantiate(creationPayload, 1)
+				flush()
+
+				const query = getQuery({ with: [componentA] })
+				const chunkId = query.getChunks()[0]
+
+				// No bitmap should exist yet.
+				const maskSet = entityMaskManager.maskSets[selectedMaskId]
+				expect(maskSet.masksByChunk[chunkId]).toBeUndefined()
+
+				// Set a bit -> bitmap should now exist.
+				const entities = getEntities(chunkId).slice(0, 1)
+				const location = getEntityLocation(entities[0])
+				entityMaskManager.setBit(selectedMaskId, location.chunkId, location.indexInChunk)
+				expect(maskSet.masksByChunk[chunkId]).toBeDefined()
+			})
+
+			it('should return 0 from getIndicesFromMask for a chunk where the mask was never allocated', () => {
+				cleanup()
+
+				const allocationRule = { with: [componentA] }
+				const selectedMaskId = entityMaskManager.createMask('bitmask_test:lazy_get_unallocated', allocationRule)
+				const creationPayload = compile({ componentA: {} })
+				instantiate(creationPayload, 1)
+				flush()
+
+				const query = getQuery({ with: [componentA] })
+				const chunkId = query.getChunks()[0]
+				const scratchBuffer = createScratchBuffer()
+
+				// Never set any bit for this mask in this chunk.
+				const count = entityMaskManager.getIndicesFromMask(selectedMaskId, chunkId, scratchBuffer)
+				expect(count).toBe(0)
+			})
+
+			it('should return false from isBitSet for a chunk where the mask was never allocated', () => {
+				cleanup()
+
+				const allocationRule = { with: [componentA] }
+				const selectedMaskId = entityMaskManager.createMask('bitmask_test:lazy_isbit_unallocated', allocationRule)
+				const creationPayload = compile({ componentA: {} })
+				instantiate(creationPayload, 1)
+				flush()
+
+				const query = getQuery({ with: [componentA] })
+				const chunkId = query.getChunks()[0]
+				const entities = getEntities(chunkId).slice(0, 1)
+				const location = getEntityLocation(entities[0])
+
+				expect(entityMaskManager.isBitSet(selectedMaskId, location.chunkId, location.indexInChunk)).toBe(false)
+			})
+
+			it('should not throw when clearing a bit on an unallocated chunk mask', () => {
+				cleanup()
+
+				const allocationRule = { with: [componentA] }
+				const selectedMaskId = entityMaskManager.createMask('bitmask_test:lazy_clear_unallocated', allocationRule)
+				const creationPayload = compile({ componentA: {} })
+				instantiate(creationPayload, 1)
+				flush()
+
+				const query = getQuery({ with: [componentA] })
+				const chunkId = query.getChunks()[0]
+				const entities = getEntities(chunkId).slice(0, 1)
+				const location = getEntityLocation(entities[0])
+
+				// Clearing an unset bit on an unallocated bitmap is a no-op.
+				expect(() => {
+					entityMaskManager.clearBit(selectedMaskId, location.chunkId, location.indexInChunk)
+				}).not.toThrow()
 			})
 		})
 

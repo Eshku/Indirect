@@ -71,6 +71,10 @@ function createMainWindow() {
 		mainWindow.show()
 		mainWindow.setResizable(false)
 
+		/* 		if (process.env.NODE_ENV === 'development') { */
+		mainWindow.webContents.openDevTools()
+		/* } */
+
 		// Setup IPC handlers that require mainWindow
 		initDevTools(ipcMain, mainWindow)
 	})

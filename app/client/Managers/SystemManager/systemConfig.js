@@ -87,10 +87,8 @@ export const systemSchedule = [
 	'PerformanceMonitor', // move both to post-render ?
 	'FpsCounter', // move both to post-render ?
 
-	/* 'ParallelismTestSystem', */
-
-	'DebugInspectionSystem', //! check order there, needs fix with zoom
-	'SpatialHashDebugSystem', // check order there.
+	'DebugInspectionSystem',
+	'SpatialHashDebugSystem',
 
 	// --- Benchmark ---
 	/* 'CPUBenchmark', */
@@ -100,6 +98,9 @@ export const systemSchedule = [
 
 	// --- Test ---
 
+	// concurrency
+
+	/* 'ParallelismTestSystem', */
 	/* 'DataIntegrityTestSystem', */
 	/* 'ContextTestSystem', */
 	/* 'CustomJobTestSystem', */
@@ -128,7 +129,7 @@ export const systemSchedule = [
 	/* 'ReactivityCrossGroupWriterSystem',
 	'ReactivityCrossGroupReaderSystem', */
 
-	/* 	'ReactivityCrossGroupDeferredWriterSystem',
+	/* 'ReactivityCrossGroupDeferredWriterSystem',
 	'ReactivityCrossGroupDeferredReaderSystem', */
 
 	/* 'ReactivityCrossGroupTimedReaderSystem', */
@@ -164,23 +165,19 @@ export const taskOrdering = [
 	['SpriteFactory', 'LayerFactory', 'SyncTransforms', 'Camera'],
 
 	// --- Pre-render group: dependency test chain (loaded only when uncommented in systemSchedule) ---
-	['DependencySystemA Kernel', 'DependencySystemB Kernel', 'DependencySystemC Kernel'],
+	['DepAKernel', 'DepBKernel', 'DepCKernel'],
 
 	// --- Logic group: DataIntegrityTest update -> kernel ---
-	['DataIntegrityTest Update', 'DataIntegrityTest Kernel'],
+	['IntegrityChurn', 'IntegrityKernel'],
 
 	// --- Logic group: ContextTest emit -> kernel -> verify ---
-	['ContextTest Emit', 'ContextTest Kernel', 'ContextTest Verify'],
+	['ContextEmit', 'ContextKernel', 'ContextVerify'],
 
 	// --- Logic group: CustomJobTest emit -> kernel -> process ---
-	['CustomJobTest Emit', 'CustomJobTest Kernel', 'CustomJobTest Process'],
+	['CustomJobEmit', 'CustomJobKernel', 'CustomJobCheck'],
 
 	// --- Logic group: KernelArchitecture update -> kernels (parallel) -> process ---
-	[
-		'KernelArchitecture ResetLog',
-		['KernelArchitecture Test Kernel', 'KernelArchitecture Logging Kernel'],
-		'KernelArchitecture VerifyOrder',
-	],
+	['KernelResetLog', ['KernelTestKernel', 'KernelLogKernel'], 'KernelVerifyOrder'],
 
 	// render group: performance monitor after render
 	['Render', 'PerformanceMonitor'],

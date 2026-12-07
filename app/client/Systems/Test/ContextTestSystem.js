@@ -40,7 +40,7 @@ ecs.registerTask({
 
 // --- 1. EMIT (main-thread work): writes 1 to the shared buffer ---
 const EMIT_TASK = ecs.registerTask({
-	name: 'ContextTest Emit',
+	name: 'ContextEmit',
 	frequency: 'logic',
 	type: 'main_thread',
 	function: ({ currentVersion }) => {
@@ -57,7 +57,7 @@ const EMIT_TASK = ecs.registerTask({
 // --- Partitioner: emits one kernel job per matching chunk each logic tick ---
 // Partitioner registered before kernel to mirror execution order.
 const PARTITION_TASK = ecs.registerTask({
-	name: 'ContextTest Partition',
+	name: 'ContextPartition',
 	frequency: 'logic',
 	type: 'partitioner',
 	reads: [contextTestTag],
@@ -68,7 +68,7 @@ const PARTITION_TASK = ecs.registerTask({
 
 // --- 2. KERNEL (parallel): reads 1, verifies, writes 2 ---
 const KERNEL_TASK = ecs.registerTask({
-	name: 'ContextTest Kernel',
+	name: 'ContextKernel',
 	frequency: 'logic',
 	type: 'kernel',
 	kernel: contextTest,
@@ -79,7 +79,7 @@ const KERNEL_TASK = ecs.registerTask({
 
 // --- 3. VERIFY (main-thread work): reads 2 and verifies ---
 ecs.registerTask({
-	name: 'ContextTest Verify',
+	name: 'ContextVerify',
 	frequency: 'logic',
 	type: 'main_thread',
 	function: ({ currentVersion }) => {

@@ -24,7 +24,7 @@ let processTick = 0
 
 // --- 1. EMIT (main-thread work): posts a "dynamic request" every 60 logic ticks ---
 const EMIT_TASK = ecs.registerTask({
-	name: 'CustomJobTest Emit',
+	name: 'CustomJobEmit',
 	frequency: 'logic',
 	type: 'main_thread',
 	function: ({ currentVersion }) => {
@@ -46,7 +46,7 @@ const EMIT_TASK = ecs.registerTask({
 // --- Partitioner: emits a single "listener" kernel job with a custom payload ---
 // Partitioner registered before kernel to mirror execution order.
 const PARTITION_TASK = ecs.registerTask({
-	name: 'CustomJobTest Partition',
+	name: 'CustomJobPartition',
 	frequency: 'logic',
 	type: 'partitioner',
 	function: writer => {
@@ -57,7 +57,7 @@ const PARTITION_TASK = ecs.registerTask({
 
 // --- 2. KERNEL (parallel): processes the request, writes a result ---
 const KERNEL_TASK = ecs.registerTask({
-	name: 'CustomJobTest Kernel',
+	name: 'CustomJobKernel',
 	frequency: 'logic',
 	type: 'kernel',
 	kernel: customJob,
@@ -71,7 +71,7 @@ const KERNEL_TASK = ecs.registerTask({
 
 // --- 3. CHECK (main-thread work): checks for a result after kernels complete ---
 ecs.registerTask({
-	name: 'CustomJobTest Check',
+	name: 'CustomJobCheck',
 	frequency: 'logic',
 	type: 'main_thread',
 	function: ({ currentVersion }) => {

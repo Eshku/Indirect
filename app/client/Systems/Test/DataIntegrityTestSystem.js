@@ -80,7 +80,7 @@ ecs.registerTask({
 
 // --- 1. CHURN (main-thread work): churn generation (create/destroy entities) ---
 const CHURN_TASK = ecs.registerTask({
-	name: 'DataIntegrityTest Churn',
+	name: 'IntegrityChurn',
 	frequency: 'logic',
 	type: 'main_thread',
 	function: ({ deltaTime, currentVersion }) => {
@@ -135,7 +135,7 @@ const CHURN_TASK = ecs.registerTask({
 // --- Partitioner: emits one kernel job per relevant chunk each logic tick ---
 // Partitioner registered before kernel to mirror execution order.
 const PARTITION_TASK = ecs.registerTask({
-	name: 'DataIntegrityTest Partition',
+	name: 'IntegrityPartition',
 	frequency: 'logic',
 	type: 'partitioner',
 	reads: [churnTag],
@@ -146,7 +146,7 @@ const PARTITION_TASK = ecs.registerTask({
 
 // --- 2. KERNEL (parallel): data ownership verification per chunk ---
 const KERNEL_TASK = ecs.registerTask({
-	name: 'DataIntegrityTest Kernel',
+	name: 'IntegrityKernel',
 	frequency: 'logic',
 	type: 'kernel',
 	kernel: dataIntegrity,
@@ -160,7 +160,7 @@ const KERNEL_TASK = ecs.registerTask({
 
 // --- 3. REPORT (main-thread work): reports any detected corruption ---
 ecs.registerTask({
-	name: 'DataIntegrityTest Report',
+	name: 'IntegrityReport',
 	frequency: 'logic',
 	type: 'main_thread',
 	function: ({ currentVersion }) => {

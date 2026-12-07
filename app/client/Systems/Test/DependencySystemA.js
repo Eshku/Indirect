@@ -47,7 +47,7 @@ const INIT_TASK = ecs.registerTask({
 // --- Partitioner: emits one kernel job per matching chunk each visuals tick ---
 // Partitioner registered before kernel to mirror execution order.
 const PARTITION_TASK = ecs.registerTask({
-	name: 'DependencySystemA Partition',
+	name: 'DepAPartition',
 	frequency: 'pre-render',
 	type: 'partitioner',
 	reads: [dependencyTestTag],
@@ -58,7 +58,7 @@ const PARTITION_TASK = ecs.registerTask({
 
 // --- Parallel kernel: writes velocity.x = 123 for every entity ---
 const KERNEL_TASK = ecs.registerTask({
-	name: 'DependencySystemA Kernel',
+	name: 'DepAKernel',
 	frequency: 'pre-render',
 	type: 'kernel',
 	kernel: dependencyA,

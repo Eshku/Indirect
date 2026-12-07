@@ -17,6 +17,7 @@
 
 const { compileFormulaToRPN } = await import(`@core/Algorithms/FormulaParser.js`)
 const { stringInterningTable } = await import(`@indirect/StringInterningTable.js`)
+const { PhysicsLayers } = await import(`@managers/PhysicsManager/PhysicsLayers.js`)
 import * as Schema from './ComponentSchema.js'
 
 let RPN_CONFIG = null
@@ -120,6 +121,21 @@ export function interpret(typeID, data) {
 			case 'string':
 				rawData[propName] = stringInterningTable.intern(propValue)
 				break
+			case 'physicsGroup': {
+				if (typeof propValue !== 'string') {
+					throw new Error(
+						`ComponentInterpreter: Invalid physics group for property "${propName}" of component "${info.componentName}". Expected a string (e.g. "PLAYER"), got "${typeof propValue}".`,
+					)
+				}
+				if (propValue in PhysicsLayers) {
+					rawData[propName] = PhysicsLayers[propValue]
+				} else {
+					throw new Error(
+						`ComponentInterpreter: Unknown physics group "${propValue}" for property "${propName}" of component "${info.componentName}".`,
+					)
+				}
+				break
+			}
 			case 'component':
 				const typeId = Schema.componentNameToTypeID.get(propValue.toLowerCase())
 				if (typeId === undefined) {

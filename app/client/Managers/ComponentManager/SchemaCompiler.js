@@ -56,7 +56,11 @@ const TypeProcessors = {
 const PrimitiveTypeProcessors = Object.keys(TYPED_ARRAY_MAP).reduce((processors, type) => {
 	processors[type] = {
 		parse(propName, definition, componentInfo) {
+			
 			const arrayConstructor = getTypedArrayConstructor(definition.type)
+			//console.log(`[SchemaCompiler] Parsing property "${propName}" of type "${definition.type}" for component "${componentInfo.componentName}".`)
+
+			//console.log(`arrayConstructor:`, arrayConstructor)
 			const readMethod = `get${arrayConstructor.name.replace('Array', '')}`
 
 			// Align the current offset to the requirement of this property.
@@ -83,6 +87,9 @@ Object.assign(TypeProcessors, {
 	...PrimitiveTypeProcessors,
 	string: {
 		parse: PrimitiveTypeProcessors.u32.parse, // A string is stored as a u32.
+	},
+	physicsGroup: {
+		parse: PrimitiveTypeProcessors.u32.parse, // A physics group name is stored as a u32.
 	},
 	component: {
 		parse: PrimitiveTypeProcessors.u16.parse, // A component reference is stored as a u16.

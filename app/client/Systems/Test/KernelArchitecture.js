@@ -49,7 +49,7 @@ ecs.registerTask({
 
 // --- 1. RESET LOG (main-thread work): resets log + burns ~2ms to exercise parallelism ---
 const RESET_LOG_TASK = ecs.registerTask({
-	name: 'KernelArchitecture ResetLog',
+	name: 'KernelResetLog',
 	frequency: 'logic',
 	type: 'main_thread',
 	function: frameContext => {
@@ -79,7 +79,7 @@ const RESET_LOG_TASK = ecs.registerTask({
 // --- Partitioner: emits the per-chunk testKernel jobs + one custom loggingKernel job ---
 // Partitioner registered before kernels to mirror execution order.
 const PARTITION_TASK = ecs.registerTask({
-	name: 'KernelArchitecture Partition',
+	name: 'KernelPartition',
 	frequency: 'logic',
 	type: 'partitioner',
 	function: writer => {
@@ -93,7 +93,7 @@ const PARTITION_TASK = ecs.registerTask({
 
 // --- 2a. testKernel (parallel, per-chunk): logs "2" ---
 const TEST_KERNEL_TASK = ecs.registerTask({
-	name: 'KernelArchitecture Test Kernel',
+	name: 'KernelTestKernel',
 	frequency: 'logic',
 	type: 'kernel',
 	kernel: testKernel,
@@ -110,7 +110,7 @@ const TEST_KERNEL_TASK = ecs.registerTask({
 
 // --- 2b. loggingKernel (parallel, single custom job): logs "3" ---
 const LOGGING_KERNEL_TASK = ecs.registerTask({
-	name: 'KernelArchitecture Logging Kernel',
+	name: 'KernelLogKernel',
 	frequency: 'logic',
 	type: 'kernel',
 	reads: [],
@@ -124,7 +124,7 @@ const LOGGING_KERNEL_TASK = ecs.registerTask({
 
 // --- 3. VERIFY ORDER (main-thread work): verifies execution order ---
 ecs.registerTask({
-	name: 'KernelArchitecture VerifyOrder',
+	name: 'KernelVerifyOrder',
 	frequency: 'logic',
 	type: 'main_thread',
 	function: frameContext => {

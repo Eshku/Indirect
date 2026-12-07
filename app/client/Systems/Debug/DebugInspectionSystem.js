@@ -41,7 +41,7 @@ ecs.registerTask({
 		eventEmitter.on('Input InspectEntity', inspectAtCursor)
 
 		inspectionGraphic = new PIXI.Graphics()
-		const gameContainer = layerManager.getLayer('gameContainer')
+		const gameContainer = layerManager.getLayer('GAME')
 		gameContainer.addChild(inspectionGraphic)
 		inspectionGraphic.visible = false
 	},

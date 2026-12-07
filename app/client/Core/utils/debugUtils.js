@@ -17,6 +17,19 @@ export const stall = ms => {
 }
 
 /**
+ * Stalls execution with a given probability (0 to 1).
+ * Useful for injecting non-deterministic contention when debugging concurrency.
+ *
+ * @param {number} ms The number of milliseconds to stall if the chance triggers.
+ * @param {number} probability Probability between 0 and 1 of stalling.
+ */
+export const stallWithProbability = (ms, probability) => {
+	if (Math.random() < probability) {
+		stall(ms)
+	}
+}
+
+/**
  * Pauses the execution asynchronously for a specified duration without blocking the thread.
  * This is equivalent to an "async sleep" and yields control back to the event loop.
  *

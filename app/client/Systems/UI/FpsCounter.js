@@ -48,7 +48,7 @@ ecs.registerTask({
 		displayContainer.addChild(background) // Background first, so it's behind text
 		displayContainer.addChild(fpsText)
 
-		const uiLayer = layerManager.getLayer('ui') // Get the UI layer
+		const uiLayer = layerManager.getLayer('UI') // Get the UI layer
 
 		uiLayer.addChild(displayContainer) // Add FPS counter to the UI layer
 

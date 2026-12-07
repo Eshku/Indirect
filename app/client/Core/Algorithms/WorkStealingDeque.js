@@ -281,6 +281,80 @@ export class WorkStealingDeque {
 	}
 
 	/**
+	 * Steals up to `maxK` jobs from the top of this deque in a single atomic
+	 * head-pointer claim (steal-k). Called by a THIEF thread.
+	 *
+	 * Uses over-claim-and-clamp: CAS head from h to h+k, then re-read tail and
+	 * clamp to the real count. Correctness relies on the invariant that each
+	 * slot index is claimed by at most one entity:
+	 *   - The thief wins the head-CAS range [h, h+k) atomically.
+	 *   - The owner pops from tail and re-reads head AFTER storing tail
+	 *     (barrier + load), so if the thief CAS'd head past the owner's pop
+	 *     target, the owner sees h > t and aborts.
+	 *   - Owner's last-item (h === t) pop competes via CAS on head, same as
+	 *     single-item steal.
+	 *
+	 * Over-claiming (head advances past popped slots) is harmless: indices are
+	 * unbounded 64-bit, never wrap, and over-claimed slots beyond tail-1 are
+	 * either unwritten or already popped — never double-executed.
+	 *
+	 * @param {number} maxK - Maximum number of jobs to claim.
+	 * @param {WorkStealingDeque} thiefDeque - The deque of the thief thread to push stolen jobs into.
+	 * @param {number[]} out_stolenJobs - A pre-allocated array to write stolen jobs into, to avoid allocation.
+	 * @returns {boolean} `true` if at least one job was stolen, `false` otherwise.
+	 */
+
+	// Not ready yet.
+	stealK(maxK, thiefDeque, out_stolenJobs) {
+		const maxKBig = BigInt(maxK)
+
+		for (;;) {
+			const h = Atomics.load(this.queueStates, this.headOffset)
+			const t = Atomics.load(this.queueStates, this.tailOffset)
+
+			if (h >= t) {
+				return false // Empty deque.
+			}
+
+			// Claim up to maxK jobs, capped at what's actually available.
+			let k = t - h
+			if (k > maxKBig) {
+				k = maxKBig
+			}
+
+			// Atomic range claim: try to advance head from h to h+k.
+			const originalHead = Atomics.compareExchange(this.queueStates, this.headOffset, h, h + k)
+			if (originalHead !== h) {
+				continue // CAS failed — another thief or the owner moved head; retry.
+			}
+
+			// We won the claim for [h, h+k). Re-read tail: the owner may have
+			// popped slots from the tail side between our reads and the CAS.
+			const t2 = Atomics.load(this.queueStates, this.tailOffset)
+			let actual = t2 - h
+			if (actual > k) {
+				actual = k
+			}
+			if (actual <= 0n) {
+				// All claimed slots were popped by the owner. Head advanced past
+				// them (harmless — unbounded indices, no wrap). Nothing to steal.
+				return false
+			}
+
+			// Copy the claimed jobs [h, h+actual). All indices < t2 are visible
+			// because push does store(job) then store(tail) (release), and our
+			// CAS on head acts as acquire.
+			out_stolenJobs.length = 0
+			for (let i = 0n; i < actual; i++) {
+				out_stolenJobs.push(Atomics.load(this.readyQueues, Number((h + i) & this.dequeMask)))
+			}
+
+			thiefDeque.pushBatch(out_stolenJobs)
+			return true
+		}
+	}
+
+	/**
 	 * Returns the number of items currently in the deque.
 	 * This should be considered an approximation in a multi-threaded context,
 	 * as both the owner and thieves can be modifying the deque concurrently.

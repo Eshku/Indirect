@@ -10,7 +10,7 @@
 
 		
 		"spriteDescriptor": { "assetName": "smallExplosionEffect" },
-		"layer": { "name": "vfx" },
+		"renderLayer": { "name": "VFX" },
 		"viewable": {},
 		"visibility": {},
 		"scale": {},

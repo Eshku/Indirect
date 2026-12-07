@@ -17,7 +17,7 @@ const { parallelMemory } = ecs.getKernelIDs()
 // still useful to measure and investigate scheduler overhead.
 
 const benchmarkConfig = {
-	activeMode: 'parallel', // Options: 'singleThread', 'parallel'
+	activeMode: 'singleThread', // Options: 'singleThread', 'parallel'
 	singleThreadEntityCount: 12_000_000,
 	parallelEntityCount: 12_000_000,
 }

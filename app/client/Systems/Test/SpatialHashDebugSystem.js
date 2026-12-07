@@ -71,7 +71,7 @@ ecs.registerTask({
 		grid = engine.getSpatialHashGrid()
 
 		// Add the graphics to the main game container so it inherits camera transforms (like Y-axis inversion).
-		const gameLayer = layerManager.getLayer('gameContainer')
+		const gameLayer = layerManager.getLayer('GAME')
 		gameLayer.addChild(container)
 
 		eventEmitter.on('Input ToggleSpatialHashDebug', toggleListener)
@@ -79,7 +79,7 @@ ecs.registerTask({
 })
 
 ecs.registerTask({
-	name: 'SpatialHashDebug',
+	name: 'SpatialDebug',
 	frequency: 'pre-render',
 	type: 'main_thread',
 	function: ({ deltaTime }) => {

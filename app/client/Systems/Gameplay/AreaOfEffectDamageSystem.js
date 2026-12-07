@@ -40,7 +40,7 @@ const modifiedBufferChunks = new Set()
 let grid = engine.getSpatialHashGrid()
 
 ecs.registerTask({
-	name: 'AreaOfEffectDamage',
+	name: 'AOEDamage',
 	frequency: 'logic',
 	type: 'main_thread',
 	reads: [areaOfEffectDamage, position, damage, collisionLayer, lifecycleState],

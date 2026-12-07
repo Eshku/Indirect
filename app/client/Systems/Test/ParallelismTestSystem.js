@@ -71,7 +71,7 @@ const INIT_TASK = ecs.registerTask({
 // --- Partitioner: emits one kernel job per matching chunk each logic tick ---
 // Partitioner registered before kernel to mirror execution order.
 const PARTITION_TASK = ecs.registerTask({
-	name: 'ParallelismTest Partition',
+	name: 'ParTestPartition',
 	frequency: 'logic',
 	type: 'partitioner',
 	reads: [parallelismTestTag],
@@ -80,7 +80,7 @@ const PARTITION_TASK = ecs.registerTask({
 
 // --- Parallel kernel: moves entities horizontally, bounces off screen edges ---
 const KERNEL_TASK = ecs.registerTask({
-	name: 'ParallelismTest Move Kernel',
+	name: 'ParTestKernel',
 	frequency: 'logic',
 	type: 'kernel',
 	kernel: parallelismTest,
@@ -97,7 +97,7 @@ const KERNEL_TASK = ecs.registerTask({
 // --- Main-thread work: syncs sprites + verifies column consistency ---
 // reads [position, column] -> resolver orders it AFTER the kernel (RAW on position).
 const PROCESS_TASK = ecs.registerTask({
-	name: 'ParallelismTest Sync',
+	name: 'ParTestSync',
 	frequency: 'logic',
 	type: 'main_thread',
 	function: processTask,
@@ -110,9 +110,9 @@ function initTask() {
 	textContainer = new PIXI.Container()
 	labelBackgrounds = new PIXI.Graphics()
 
-	layerManager.getLayer('gameContainer').addChild(particleContainer)
-	layerManager.getLayer('gameContainer').addChild(labelBackgrounds)
-	layerManager.getLayer('gameContainer').addChild(textContainer)
+	layerManager.getLayer('GAME').addChild(particleContainer)
+	layerManager.getLayer('GAME').addChild(labelBackgrounds)
+	layerManager.getLayer('GAME').addChild(textContainer)
 
 	// Create a reusable 4x4 white texture for the sprites.
 	// This is much more performant than drawing graphics every frame.

@@ -19,6 +19,7 @@ export const engineConfig = {
 
 	// Default 1.
 	reservedThreads: 1,
+	//! cap max to 16? (thundering herd might be an issue for 32+ cores)
 
 	// Whether to emit console warnings for taskOrdering manifest entries that
 	// reference tasks not yet registered (e.g. disabled test/benchmark systems).

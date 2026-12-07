@@ -26,14 +26,6 @@ import { executionContext } from '@core/ExecutionContext.js'
  */
 export class SystemManager {
 	/**
-	 * Starts the main game loop.
-	 */
-	//! move to scheduler
-	startLoop() {
-		this.scheduler.start()
-	}
-
-	/**
 	 * Initializes the SystemManager.
 	 * 1. Discovers system + kernel files and assigns persistent IDs.
 	 * 2. Imports active system files (in systemSchedule order); tasks self-register.
@@ -95,7 +87,6 @@ export class SystemManager {
 			}
 		}
 
-		const systemModules = new Map()
 		const activeSystems = flatten(systemSchedule)
 		for (const activeName of activeSystems) {
 			const entry = fileLookup.get(activeName)
@@ -107,12 +98,11 @@ export class SystemManager {
 			}
 			const modulePath = `@systems/${entry.category}/${entry.moduleName}.js`
 			const module = await import(modulePath)
-			systemModules.set(entry.moduleName, module)
+			systemRegistry.registerSystemModule(entry.moduleName, module)
 		}
 
 		const { loadedModules: kernelModules, kernelCode } = await loadAllKernels(kernelFileTree)
 
-		systemRegistry.registerSystemClasses(systemModules) //! dead
 		kernelRegistry.registerKernelModules(kernelModules, kernelCode, this.workerManager)
 
 		// System files self-register tasks via ecs.registerTask as a side effect of the
@@ -214,15 +204,6 @@ export class SystemManager {
 	}
 
 	/**
-	 * Retrieves a system instance by its class name.
-	 * @param {string} systemName - The class name of the system.
-	 * @returns {object | undefined} The system instance, or undefined if not found.
-	 */
-	getSystem(systemName) {
-		return systemRegistry.getSystem(systemName)
-	}
-
-	/**
 	 * Retrieves the persistent integer ID for a given system name.
 	 * @param {string} systemName - The class name of the system.
 	 * @returns {number | undefined} The system's ID.
@@ -241,13 +222,22 @@ export class SystemManager {
 	}
 
 	/**
-	 * Retrieves a system instance by its persistent integer ID.
+	 * Retrieves a loaded system module by name.
+	 * @param {string} systemName - The system name.
+	 * @returns {object | undefined} The loaded module, or undefined if not loaded.
+	 */
+	getSystem(systemName) {
+		return systemRegistry.getSystemModule(systemName)
+	}
+
+	/**
+	 * Retrieves a loaded system module by its persistent integer ID.
 	 * @param {number} systemId - The ID of the system.
-	 * @returns {object | undefined} The system instance.
+	 * @returns {object | undefined} The loaded module, or undefined if not loaded.
 	 */
 	getSystemById(systemId) {
 		const systemName = this.idToSystemName.get(systemId)
-		return systemName ? systemRegistry.getSystem(systemName) : undefined
+		return systemName ? systemRegistry.getSystemModule(systemName) : undefined
 	}
 
 	/**
@@ -277,7 +267,6 @@ export class SystemManager {
 	 * Destroys the SystemManager and cleans up its resources.
 	 */
 	destroy() {
-		// Then destroy the game loop.
 		this.scheduler.destroy()
 
 		systemRegistry.clear()

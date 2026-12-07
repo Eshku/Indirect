@@ -9,21 +9,21 @@ import {
 } from '@core/systemAPI.js'
 const { stringInterningTable } = await import(`@indirect/StringInterningTable.js`)
 
-const { viewable, layer } = ecs.getComponentIDs()
+const { viewable, renderLayer } = ecs.getComponentIDs()
 
 const UNINITIALIZED_REF = 0
 
 /**
- * Ensures that entities with a Viewable sprite and a Layer component are
+ * Ensures that entities with a Viewable sprite and a RenderLayer component are
  * correctly placed in their designated PIXI.Container (layer).
  * This system reacts to changes in both the Viewable component (when a sprite is created)
- * and the Layer component (when an entity's layer is changed).
+ * and the RenderLayer component (when an entity's layer is changed).
  */
 
 
 let layerQuery = getQuery({
-	with: [viewable, layer],
-	modified: [layer],
+	with: [viewable, renderLayer],
+	modified: [renderLayer],
 })
 let stringStorage = stringInterningTable.storage
 let scratchBuffer = createScratchBuffer()
@@ -32,7 +32,7 @@ ecs.registerTask({
 	name: 'LayerFactory',
 	frequency: 'pre-render',
 	type: 'main_thread',
-	reads: [viewable, layer],
+	reads: [viewable, renderLayer],
 	writes: [],
 	function: () => {
 		const changedChunkIds = layerQuery.getChunks()
@@ -40,11 +40,11 @@ ecs.registerTask({
 		for (let i = 0; i < changedChunkIds.length; i++) {
 			const chunkId = changedChunkIds[i]
 
-			// Narrow-phase: Get the specific indices of entities whose `layer` component was marked dirty.
-			const dirtyCount = getDirty(chunkId, layer, scratchBuffer)
+			// Narrow-phase: Get the specific indices of entities whose `renderLayer` component was marked dirty.
+			const dirtyCount = getDirty(chunkId, renderLayer, scratchBuffer)
 
 			const viewableArrays = getComponentData(chunkId, viewable)
-			const layerArrays = getComponentData(chunkId, layer)
+			const layerArrays = getComponentData(chunkId, renderLayer)
 
 			// Iterate only over the entities that were actually marked as dirty.
 			for (let j = 0; j < dirtyCount; j++) {
