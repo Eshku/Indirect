@@ -46,7 +46,7 @@ Long-term vision is to build a high-performance, **data-oriented**, and **parall
 - **Component**: Schema defining data layout for entities, within systems used as TypeID.
 - **Archetype**: All entities with same set of components belong to same archetype.
 - **[System](app/client/Systems)**: Module containing one or more **tasks** (registered via `ecs.registerTask`).
- **[Kernel](app/client/Kernels)**: Pure function containing logic designed to be run in parallel on worker threads.
+- **[Kernel](app/client/Kernels)**: Pure function containing logic designed to be run in parallel on worker threads.
 - **[Manager](app/client/Managers)**: A class that owns a resource and provides an API to interact with it.
 
 ## Key Features
@@ -250,7 +250,6 @@ Two creation APIs exist with different timing semantics:
 - **`ecs.createEntity(payload, count, layer)`** — Deferred. Records a command buffer entry; returns a placeholder ID. The entity exists only after `flush()` runs. Use for normal frame updates where a one-frame delay is acceptable.
 
 Both `ecs.instantiate` variants accept a pre-compiled SoA payload from `payloadCompiler.compile()`, or a raw prefab name / component object that is compiled automatically. An optional `overrides` object can be passed as the last argument to override component values.
-
 
 ### Frame Lifecycle & Deferred Commands
 
