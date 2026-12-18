@@ -1,9 +1,8 @@
 const { eventEmitter } = await import(`@core/Classes/EventEmitter.js`)
+const ecs = await import('@core/ecs.js')
 
 const { engine } = await import(`@client/Engine.js`)
-const { ecs, uiManager } = engine.getManagers()
-
-import { getQuery, getComponentData, getChunkSize } from '@core/systemAPI.js'
+const { uiManager } = engine.getManagers()
 
 const { playerTag, movementIntent, shootingIntent } = ecs.getComponentIDs()
 
@@ -30,7 +29,7 @@ ecs.registerTask({
 	frequency: 'init',
 	type: 'main_thread',
 	function: () => {
-		playerQuery = getQuery({
+		playerQuery = ecs.getQuery({
 			with: [playerTag, movementIntent, shootingIntent],
 		})
 
@@ -71,14 +70,14 @@ ecs.registerTask({
 		const playerChunkIds = playerQuery.getChunks()
 		for (let i = 0; i < playerChunkIds.length; i++) {
 			const chunkId = playerChunkIds[i]
-			const movementIntents = getComponentData(chunkId, movementIntent)
-			const shootingIntents = getComponentData(chunkId, shootingIntent)
+			const movementIntents = ecs.getComponentData(chunkId, movementIntent)
+			const shootingIntents = ecs.getComponentData(chunkId, shootingIntent)
 
 			const intentsX = movementIntents.desiredX
 			const intentsY = movementIntents.desiredY
 			const actionsIntent = shootingIntents.shootingIntent
 
-			for (let j = 0; j < getChunkSize(chunkId); j++) {
+			for (let j = 0; j < ecs.getChunkSize(chunkId); j++) {
 				// Since this is a high-volatility system for a singleton, we can
 				// perform an unconditional write to keep the loop branchless and simple.
 				intentsX[j] = intentX
@@ -108,3 +107,4 @@ function setupEventListeners() {
 		eventEmitter.on(`Input ${action}`, handler)
 	}
 }
+

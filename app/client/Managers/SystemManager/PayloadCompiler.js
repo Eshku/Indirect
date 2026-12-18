@@ -58,7 +58,7 @@
  * this.variedPayload.buffers.position.y[1] = 200;
  *
  * // Instantiate only the entities you wrote data for.
- * this.instantiate(this.variedPayload, 2);
+ * this.createEntity(this.variedPayload, 2);
  * ```
  */
 

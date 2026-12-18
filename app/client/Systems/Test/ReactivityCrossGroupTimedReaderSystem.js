@@ -1,8 +1,7 @@
 const { engine } = await import(`@client/Engine.js`)
-const { ecs, testManager } = engine.getManagers()
+const ecs = await import('@core/ecs.js')
+const { testManager } = engine.getManagers()
 const { describe, it, expect } = await import(`@managers/TestManager/TestAPI.js`)
-
-import { getQuery } from '@core/systemAPI.js'
 
 const { reactivityComponent } = ecs.getComponentIDs()
 
@@ -16,8 +15,8 @@ let testEntityId = null
 let testComplete = false
 let resolveTest = null
 
-const entityQuery = getQuery({ with: [reactivityComponent] })
-const reactiveQuery = getQuery({
+const entityQuery = ecs.getQuery({ with: [reactivityComponent] })
+const reactiveQuery = ecs.getQuery({
 	with: [reactivityComponent],
 	modified: [reactivityComponent],
 })
@@ -75,3 +74,4 @@ ecs.registerTask({
 		}
 	},
 })
+

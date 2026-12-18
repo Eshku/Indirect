@@ -1,7 +1,5 @@
-const { engine } = await import(`@client/Engine.js`)
-const { ecs } = engine.getManagers()
+const ecs = await import('@core/ecs.js')
 
-import { getQuery } from '@core/systemAPI.js'
 
 const { position, velocity, dependencyTestTag } = ecs.getComponentIDs()
 const { dependencyC } = ecs.getKernelIDs()
@@ -15,7 +13,7 @@ const { dependencyC } = ecs.getKernelIDs()
  */
 
 // The query self-primes once DependencySystemA's init task creates the entities.
-const query = getQuery({ with: [position, velocity, dependencyTestTag] })
+const query = ecs.getQuery({ with: [position, velocity, dependencyTestTag] })
 
 // --- Partitioner: emits one kernel job per matching chunk each visuals tick ---
 // Partitioner registered before kernel to mirror execution order.
@@ -40,3 +38,4 @@ const KERNEL_TASK = ecs.registerTask({
 		velocity,
 	},
 })
+

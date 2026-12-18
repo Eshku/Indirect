@@ -27,19 +27,6 @@ const { PrefabLoader } = await import(`@managers/PrefabManager/PrefabLoader.js`)
  * 2.  **Decoupling:** This completely decouples the game logic from the file system structure. You can reorganize your asset folders, and you only need to update the manifest, not your game code.
  * 3.  **Flexibility & Modding:** This design is incredibly powerful for modding. A mod can introduce new items, characters, or effects simply by providing its own manifest file that the engine loads and merges. It also makes creating developer tools (like a level editor with a dropdown of spawnable objects) trivial.
 
- * ---
- * ### TODO: Dynamic Prefab Registration
- * A potential future feature is to allow dynamic registration of prefabs at runtime via a
- * `prefabManager.registerPrefab(name, data, [saveToDisc])` method. This would be highly beneficial for:
- * - Unit testing (to avoid file I/O).
- * - Procedurally generated content.
- * - Live-editing tools.
- * A robust implementation would need to handle ID assignment, potential name collisions,
- * and re-processing of dependent prefabs if the new prefab is an `extends` target.
- * This is not a current priority but is a valuable architectural consideration.
- * ---
-
-
  */
 
 export class PrefabManager {
@@ -99,11 +86,12 @@ export class PrefabManager {
 	 * Pre-loads a list of prefabs into the cache. This is intended to be called
 	 * during a loading screen or setup phase to ensure critical assets are
 	 * available for synchronous creation later.
-	 * @param {string[]} [prefabNames=[]] - An array of prefab names from the manifest to load.
+	 * @param {string|string[]} [prefabNames=[]] - A prefab name or an array of prefab names from the manifest to load.
 	 * @returns {Promise<void>}
 	 */
 	async preload(prefabNames = []) {
-		const loadPromises = prefabNames.map(prefabName => this._processPrefabData(prefabName))
+		const names = typeof prefabNames === 'string' ? [prefabNames] : prefabNames
+		const loadPromises = names.map(prefabName => this._processPrefabData(prefabName))
 		await Promise.allSettled(loadPromises)
 	}
 

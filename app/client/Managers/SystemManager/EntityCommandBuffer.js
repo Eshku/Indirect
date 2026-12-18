@@ -90,7 +90,9 @@ export class EntityCommandBuffer {
 			opCode !== OpCodes.SET_COMPONENTS &&
 			opCode !== OpCodes.SET_COMPONENTS_SILENT &&
 			opCode !== OpCodes.SET_ENTITIES &&
-			opCode !== OpCodes.SET_ENTITIES_SILENT
+			opCode !== OpCodes.SET_ENTITIES_SILENT &&
+			opCode !== OpCodes.BULK_SET_COMPONENTS &&
+			opCode !== OpCodes.BULK_SET_COMPONENTS_SILENT
 		) {
 			this._hasStructuralCommands = true
 		}
@@ -230,50 +232,50 @@ export class EntityCommandBuffer {
 
 	/**
 	 * Records a command to set the same component data on multiple entities.
-	 * This is highly efficient for bulk-resetting pooled entities.
+	 * True bulk: writes entity ID list + shared payload once, records ONE sortable command.
 	 * @param {bigint[]} entityIds The array of entities to modify.
 	 * @param {object} payload The compiled SoA payload to apply.
 	 * @param {number} [layer=0] The sorting layer.
 	 */
 	setEntities(entityIds, payload, layer = 0) {
-		const count = entityIds.length
-		if (count === 0) return
+		const entityCount = entityIds.length
+		if (entityCount === 0) return
 
-		// 1. Write the component data payload ONCE to the frame buffer.
-		const { payloadOffset, payloadLength } = this._writeSingleEntityPayload(payload)
-
-		// 2. Record one SET_COMPONENTS command for each entity, all pointing to the same payload data.
-		// This is efficient because the heavy data is not duplicated, only the small sortable command entries.
+		// 1. Write the list of entity IDs.
+		const payloadStartOffset = this.frameDataBuffer.offset
+		this.frameDataBuffer.writeU32(entityCount)
 		for (const entityId of entityIds) {
-			const isPlaceholder = entityId >> 63n === 1n
-			const phase = SortPhase.MODIFY
-			const entityIndex = Number(entityId & 0xffffffffn)
-			const generation = isPlaceholder ? 0 : Number((entityId >> 32n) & 0x7fffffffn)
-
-			const subKey = isPlaceholder ? 1 | (1 << 15) : 1 // Subkey 1 for data changes
-			const key = SortableCommandBuffer.encodeKey(phase, layer, entityIndex, subKey)
-			const opAndType = (OpCodes.SET_COMPONENTS << 16) | payload.archetypeId
-			this._recordCommand(key, payloadOffset, payloadLength, opAndType, generation)
+			this.frameDataBuffer.writeU64(entityId)
 		}
+
+		// 2. Write the component data payload ONCE (shared by all entities).
+		this._writeSingleEntityPayloadToBuffer(payload, this.frameDataBuffer)
+
+		const payloadLength = this.frameDataBuffer.offset - payloadStartOffset
+
+		// 3. Record a SINGLE command. Entity index is irrelevant for bulk commands.
+		const key = SortableCommandBuffer.encodeKey(SortPhase.MODIFY, layer, 0, 0)
+		const opAndType = (OpCodes.BULK_SET_COMPONENTS << 16) | payload.archetypeId
+		this._recordCommand(key, payloadStartOffset, payloadLength, opAndType, 0)
 	}
 
 	setEntitiesSilent(entityIds, payload, layer = 0) {
-		const count = entityIds.length
-		if (count === 0) return
+		const entityCount = entityIds.length
+		if (entityCount === 0) return
 
-		const { payloadOffset, payloadLength } = this._writeSingleEntityPayload(payload)
-
+		const payloadStartOffset = this.frameDataBuffer.offset
+		this.frameDataBuffer.writeU32(entityCount)
 		for (const entityId of entityIds) {
-			const isPlaceholder = entityId >> 63n === 1n
-			const phase = SortPhase.MODIFY
-			const entityIndex = Number(entityId & 0xffffffffn)
-			const generation = isPlaceholder ? 0 : Number((entityId >> 32n) & 0x7fffffffn)
-
-			const subKey = isPlaceholder ? 1 | (1 << 15) : 1
-			const key = SortableCommandBuffer.encodeKey(phase, layer, entityIndex, subKey)
-			const opAndType = (OpCodes.SET_ENTITIES_SILENT << 16) | payload.archetypeId
-			this._recordCommand(key, payloadOffset, payloadLength, opAndType, generation)
+			this.frameDataBuffer.writeU64(entityId)
 		}
+
+		this._writeSingleEntityPayloadToBuffer(payload, this.frameDataBuffer)
+
+		const payloadLength = this.frameDataBuffer.offset - payloadStartOffset
+
+		const key = SortableCommandBuffer.encodeKey(SortPhase.MODIFY, layer, 0, 0)
+		const opAndType = (OpCodes.BULK_SET_COMPONENTS_SILENT << 16) | payload.archetypeId
+		this._recordCommand(key, payloadStartOffset, payloadLength, opAndType, 0)
 	}
 
 	/**
@@ -530,14 +532,13 @@ export class EntityCommandBuffer {
 	}
 
 	/**
-	 * The primary, unified command for creating one or more entities from an SoA payload.
-	 * This is the new primary API for entity creation.
+	 * Records a command to create one or more entities from an SoA payload via the deferred command buffer.
 	 * @param {object} payload The compiled SoA payload.
-	 * @param {number} count The number of entities to instantiate from the payload.
+	 * @param {number} count The number of entities to create from the payload.
 	 * @param {number} [layer=0] The sorting layer.
 	 * @returns {bigint | undefined} The first placeholder ID in the batch, or undefined if count is 0.
 	 */
-	instantiate(payload, count = 1, layer = 0) {
+	create(payload, count = 1, layer = 0) {
 		if (count <= 0) return count === 1 ? undefined : []
 		if (count > payload.capacity) {
 			throw new Error(`Payload count ${count} exceeds compiled capacity ${payload.capacity}.`)
@@ -549,13 +550,13 @@ export class EntityCommandBuffer {
 		const { payloadOffset, payloadLength } = this._writeInstantiatePayload(payload, count)
 
 		const key = SortableCommandBuffer.encodeKey(SortPhase.CREATE, layer, entityIndex, 0)
-		const opAndType = (OpCodes.INSTANTIATE << 16) | payload.archetypeId
+		const opAndType = (OpCodes.CREATE << 16) | payload.archetypeId
 		this._recordCommand(key, payloadOffset, payloadLength, opAndType, 0)
 
 		return firstPlaceholderId
 	}
 
-	instantiateSilent(payload, count = 1, layer = 0) {
+	createSilent(payload, count = 1, layer = 0) {
 		if (count <= 0) return count === 1 ? undefined : []
 		if (count > payload.capacity) {
 			throw new Error(`Payload count ${count} exceeds compiled capacity ${payload.capacity}.`)
@@ -567,7 +568,7 @@ export class EntityCommandBuffer {
 		const { payloadOffset, payloadLength } = this._writeInstantiatePayload(payload, count)
 
 		const key = SortableCommandBuffer.encodeKey(SortPhase.CREATE, layer, entityIndex, 0)
-		const opAndType = (OpCodes.INSTANTIATE_SILENT << 16) | payload.archetypeId
+		const opAndType = (OpCodes.CREATE_SILENT << 16) | payload.archetypeId
 		this._recordCommand(key, payloadOffset, payloadLength, opAndType, 0)
 
 		return firstPlaceholderId

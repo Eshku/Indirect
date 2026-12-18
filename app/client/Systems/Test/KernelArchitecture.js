@@ -1,11 +1,9 @@
-const { engine } = await import(`@client/Engine.js`)
-const { ecs } = engine.getManagers()
+const ecs = await import('@core/ecs.js')
+
 
 const { position, velocity } = ecs.getComponentIDs()
 // Use camelCase for all ID lookups for consistency.
 const { testKernel, loggingKernel } = ecs.getKernelIDs()
-
-import { compile, instantiate, getQuery } from '@core/systemAPI.js'
 
 // Module-level constants are the preferred way to define static context data.
 const KERNEL_SPEED = 100
@@ -32,18 +30,18 @@ let logicTick = 0
  *
  */
 
-const query = getQuery({ with: [position, velocity] })
+const query = ecs.getQuery({ with: [position, velocity] })
 
 ecs.registerTask({
 	name: 'KernelArchitecture Init',
 	frequency: 'init',
 	type: 'main_thread',
 	function: () => {
-		const creationPayload = compile({
+		const creationPayload = ecs.compile({
 			position: { x: 100, y: 100 },
 			velocity: { x: 1, y: 0 },
 		})
-		instantiate(creationPayload, 1)
+		ecs.createEntity(creationPayload, 1)
 	},
 })
 
@@ -165,3 +163,4 @@ ecs.registerTask({
 		}
 	},
 })
+

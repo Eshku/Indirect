@@ -1,5 +1,3 @@
-const { engine } = await import(`@client/Engine.js`)
-
 /**
  * Manages UI elements that can be interacted with, for effects like hovering.
  */

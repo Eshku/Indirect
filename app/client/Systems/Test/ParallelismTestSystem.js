@@ -1,19 +1,10 @@
 const { engine } = await import(`@client/Engine.js`)
-const { ecs, layerManager } = engine.getManagers()
+const ecs = await import('@core/ecs.js')
+const { layerManager, entityManager } = engine.getManagers()
 
 // Module-scope access to the system helper APIs. In the task architecture there is
 // no `this` (no class instance), so we import the helpers we need directly from the
 // system API facade. These wrap the command buffer, query manager, and entity store.
-import {
-	compile,
-	instantiate,
-	getQuery,
-	getComponentData,
-	getChunkSize,
-	getEntities,
-	destroyEntitiesInChunk,
-} from '@core/systemAPI.js'
-
 const { position, velocity, column, parallelismTestTag } = ecs.getComponentIDs()
 const { parallelismTest } = ecs.getKernelIDs()
 
@@ -125,11 +116,11 @@ function initTask() {
 	particleTexture = PIXI.Texture.from(canvas)
 
 	// --- Query (module scope) ---
-	query = getQuery({
+	query = ecs.getQuery({
 		with: [position, velocity, parallelismTestTag, column],
 	})
 
-	creationPayload = compile({
+	creationPayload = ecs.compile({
 		position: { x: 0, y: 0 },
 		velocity: { x: 1, y: 0 },
 		parallelismTestTag: {}, // Tag for this system's entities
@@ -147,7 +138,7 @@ function initTask() {
 	const TARGET_CHUNK_SIZE_BYTES = 16384 // 16KB
 	const MIN_CHUNK_CAPACITY = 16
 	const archetypeId = creationPayload.archetypeId
-	const bytesPerEntity = ecs.entityManager.getBytesPerEntityInArchetype(archetypeId)
+	const bytesPerEntity = entityManager.getBytesPerEntityInArchetype(archetypeId)
 	const entitiesPerChunk = Math.max(
 		MIN_CHUNK_CAPACITY,
 		bytesPerEntity > 0 ? Math.floor(TARGET_CHUNK_SIZE_BYTES / bytesPerEntity) : MIN_CHUNK_CAPACITY,
@@ -178,7 +169,7 @@ function initTask() {
 		creationMutators.position.y[0] = topMargin + (entityIndexInColumn / entitiesPerColumn) * (worldHeight - topMargin)
 		creationMutators.column.index[0] = columnIndex
 
-		instantiate(creationPayload)
+		ecs.createEntity(creationPayload)
 	}
 }
 
@@ -188,8 +179,8 @@ function _initializeSprites() {
 	const chunkIds = query.getChunks()
 	for (let i = 0; i < chunkIds.length; i++) {
 		const chunkId = chunkIds[i]
-		const entities = getEntities(chunkId)
-		for (let j = 0; j < getChunkSize(chunkId); j++) {
+		const entities = ecs.getEntities(chunkId)
+		for (let j = 0; j < ecs.getChunkSize(chunkId); j++) {
 			const entityId = entities[j]
 			const sprite = new PIXI.Sprite(particleTexture)
 			sprite.anchor.set(0.5)
@@ -232,11 +223,11 @@ function processTask(frameContext) {
 	const chunkIds = query.getChunks()
 	for (let i = 0; i < chunkIds.length; i++) {
 		const chunkId = chunkIds[i]
-		const entities = getEntities(chunkId)
-		const positions = getComponentData(chunkId, position)
-		const columns = getComponentData(chunkId, column)
+		const entities = ecs.getEntities(chunkId)
+		const positions = ecs.getComponentData(chunkId, position)
+		const columns = ecs.getComponentData(chunkId, column)
 
-		for (let j = 0; j < getChunkSize(chunkId); j++) {
+		for (let j = 0; j < ecs.getChunkSize(chunkId); j++) {
 			const entityId = entities[j]
 			const x = positions.x[j]
 			const y = positions.y[j]
@@ -285,10 +276,10 @@ function processTask(frameContext) {
 	// Group all entities by their column index.
 	for (let i = 0; i < chunkIds.length; i++) {
 		const chunkId = chunkIds[i]
-		const positions = getComponentData(chunkId, position)
-		const columnIndices = getComponentData(chunkId, column)
+		const positions = ecs.getComponentData(chunkId, position)
+		const columnIndices = ecs.getComponentData(chunkId, column)
 
-		for (let j = 0; j < getChunkSize(chunkId); j++) {
+		for (let j = 0; j < ecs.getChunkSize(chunkId); j++) {
 			const columnIndex = columnIndices.index[j]
 			const x = positions.x[j]
 
@@ -307,3 +298,4 @@ function processTask(frameContext) {
 		}
 	}
 }
+

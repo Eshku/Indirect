@@ -1,15 +1,6 @@
 const { engine } = await import(`@client/Engine.js`)
-const { ecs } = engine.getManagers()
+const ecs = await import('@core/ecs.js')
 
-import {
-	getQuery,
-	getComponentData,
-	createScratchBuffer,
-	getEnabled,
-	disableComponent,
-	markEntityDirty,
-	markComponentDirty,
-} from '@core/systemAPI.js'
 
 const { hitFlash, tint } = ecs.getComponentIDs()
 
@@ -24,10 +15,10 @@ const { hitFlash, tint } = ecs.getComponentIDs()
 
 
 
-const query = getQuery({
+const query = ecs.getQuery({
 	with: [hitFlash, tint],
 })
-let scratchBuffer = createScratchBuffer()
+let scratchBuffer = ecs.createScratchBuffer()
 
 ecs.registerTask({
 	name: 'HitFlash',
@@ -39,12 +30,12 @@ ecs.registerTask({
 		const chunkIds = query.getChunks()
 		for (let i = 0; i < chunkIds.length; i++) {
 			const chunkId = chunkIds[i]
-			const flashes = getComponentData(chunkId, hitFlash)
-			const tints = getComponentData(chunkId, tint)
+			const flashes = ecs.getComponentData(chunkId, hitFlash)
+			const tints = ecs.getComponentData(chunkId, tint)
 			let wasChunkModified = false
 
 			// Get only the entities where the hitFlash component is currently enabled.
-			const enabledCount = getEnabled(chunkId, hitFlash, scratchBuffer)
+			const enabledCount = ecs.getEnabled(chunkId, hitFlash, scratchBuffer)
 
 			for (let j = 0; j < enabledCount; j++) {
 				const indexInChunk = scratchBuffer[j]
@@ -55,14 +46,14 @@ ecs.registerTask({
 
 				if (newTime <= 0) {
 					// 2. Effect has expired. Reset tint and disable the component.
-					disableComponent(chunkId, indexInChunk, hitFlash)
+					ecs.disableComponent(chunkId, indexInChunk, hitFlash)
 
 					// Only reset if it's not already white to avoid redundant writes.
 					if (tints.g[indexInChunk] < 1.0 || tints.b[indexInChunk] < 1.0) {
 						tints.r[indexInChunk] = 1.0
 						tints.g[indexInChunk] = 1.0
 						tints.b[indexInChunk] = 1.0
-						markEntityDirty(chunkId, indexInChunk, tint)
+						ecs.markEntityDirty(chunkId, indexInChunk, tint)
 						wasChunkModified = true
 					}
 				} else {
@@ -72,12 +63,13 @@ ecs.registerTask({
 					tints.r[indexInChunk] = 1.0
 					tints.g[indexInChunk] = 1.0 - progress
 					tints.b[indexInChunk] = 1.0 - progress
-					markEntityDirty(chunkId, indexInChunk, tint)
+					ecs.markEntityDirty(chunkId, indexInChunk, tint)
 					wasChunkModified = true
 				}
 			}
 
-			if (wasChunkModified) markComponentDirty(chunkId, tint)
+			if (wasChunkModified) ecs.markComponentDirty(chunkId, tint)
 		}
 	},
 })
+

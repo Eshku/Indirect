@@ -1,7 +1,5 @@
-const { engine } = await import(`@client/Engine.js`)
-const { ecs } = engine.getManagers()
+const ecs = await import('@core/ecs.js')
 
-import { getQuery } from '@core/systemAPI.js'
 
 const { reactivityComponent, componentA } = ecs.getComponentIDs()
 
@@ -15,8 +13,8 @@ let testPhase = 'WAIT_FOR_CREATION'
 let testEntityId = null
 let testComplete = false
 
-const entityQuery = getQuery({ with: [componentA, reactivityComponent] })
-const reactiveQuery = getQuery({
+const entityQuery = ecs.getQuery({ with: [componentA, reactivityComponent] })
+const reactiveQuery = ecs.getQuery({
 	with: [componentA, reactivityComponent],
 	modified: [reactivityComponent],
 })
@@ -64,7 +62,7 @@ ecs.registerTask({
 						'color: lightgreen',
 					)
 
-					const data = ecs.getComponent(testEntityId, 'reactivityComponent')
+					const data = ecs.getComponentByName(testEntityId, 'reactivityComponent')
 					if (data.value !== 1) {
 						console.error(`[FAILURE] [Deferred] Initial value was ${data.value}, expected 1.`)
 					}
@@ -102,3 +100,4 @@ ecs.registerTask({
 		}
 	},
 })
+

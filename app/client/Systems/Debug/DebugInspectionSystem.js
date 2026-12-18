@@ -1,8 +1,8 @@
 const { engine } = await import(`@client/Engine.js`)
-const { ecs, layerManager } = engine.getManagers()
+const ecs = await import('@core/ecs.js')
+const { layerManager } = engine.getManagers()
 const { eventEmitter } = await import(`@core/Classes/EventEmitter.js`)
 
-import { getQuery, getComponentData } from '@core/systemAPI.js'
 import { Easing } from '@core/utils/easing.js'
 
 const { cursorTag, position, cameraTag, zoom } = ecs.getComponentIDs()
@@ -35,8 +35,8 @@ ecs.registerTask({
 	function: () => {
 		grid = engine.getSpatialHashGrid()
 
-		cursorQuery = getQuery({ with: [cursorTag, position] })
-		cameraQuery = getQuery({ with: [cameraTag, position, zoom] })
+		cursorQuery = ecs.getQuery({ with: [cursorTag, position] })
+		cameraQuery = ecs.getQuery({ with: [cameraTag, position, zoom] })
 
 		eventEmitter.on('Input InspectEntity', inspectAtCursor)
 
@@ -85,7 +85,7 @@ const inspectAtCursor = event => {
 
 	const cursorChunkIds = cursorQuery.getChunks()
 
-	const cursorPositions = getComponentData(cursorChunkIds[0], position)
+	const cursorPositions = ecs.getComponentData(cursorChunkIds[0], position)
 
 	const cursorX = cursorPositions.x[0]
 	const cursorY = cursorPositions.y[0]
@@ -95,7 +95,7 @@ const inspectAtCursor = event => {
 	let camZoom = 1
 	const cameraChunkIds = cameraQuery.getChunks()
 	if (cameraChunkIds.length > 0) {
-		const camZoomData = getComponentData(cameraChunkIds[0], zoom)
+		const camZoomData = ecs.getComponentData(cameraChunkIds[0], zoom)
 		camZoom = camZoomData.value[0]
 	}
 	const inspectionRadiusWorld = baseInspectionRadiusScreen / camZoom
@@ -125,3 +125,4 @@ const inspectAtCursor = event => {
 	}
 	console.log('------')
 }
+

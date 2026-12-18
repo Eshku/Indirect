@@ -1,5 +1,6 @@
 const { engine } = await import(`@client/Engine.js`)
-const { ecs, gameManager, layerManager } = engine.getManagers()
+const ecs = await import('@core/ecs.js')
+const { gameManager, layerManager } = engine.getManagers()
 
 // Define a single, simple visual style for the cursor.
 const CURSOR_VISUALS = {
@@ -9,8 +10,6 @@ const CURSOR_VISUALS = {
 }
 
 const { position, cursorTag, playerTag, cameraTag, zoom } = ecs.getComponentIDs()
-
-import { getQuery, getComponentData, getEntityLocation } from '@core/systemAPI.js'
 
 /**
  * CursorSystem — creates, manages, and updates the cursor. Controls the cursor's
@@ -28,6 +27,8 @@ let cursorGraphic = null
 let cursorEntityId = 0n
 let cursorChunkId = 0
 let cursorIndexInChunk = 0
+
+const _tmpLocation = { archetypeId: 0, chunkId: 0, indexInChunk: 0 }
 let cursorPositionComponent = null
 let playerId = 0n
 
@@ -36,9 +37,9 @@ ecs.registerTask({
 	frequency: 'init',
 	type: 'main_thread',
 	function: () => {
-		cursorQuery = getQuery({ with: [cursorTag] })
-		playerQuery = getQuery({ with: [playerTag, position] })
-		cameraQuery = getQuery({ with: [cameraTag, position, zoom] })
+		cursorQuery = ecs.getQuery({ with: [cursorTag] })
+		playerQuery = ecs.getQuery({ with: [playerTag, position] })
+		cameraQuery = ecs.getQuery({ with: [cameraTag, position, zoom] })
 
 		pixiApp = gameManager.getApp()
 		renderer = pixiApp.renderer
@@ -57,11 +58,11 @@ ecs.registerTask({
 
 		// Get the cursor's location once. Since it's a singleton, its location is stable.
 		// This allows for direct, immediate-mode writes to its component data.
-		const location = getEntityLocation(cursorEntityId)
+		const location = ecs.getEntityLocation(cursorEntityId, _tmpLocation)
 
 		cursorChunkId = location.chunkId
 		cursorIndexInChunk = location.indexInChunk
-		cursorPositionComponent = getComponentData(cursorChunkId, position)
+		cursorPositionComponent = ecs.getComponentData(cursorChunkId, position)
 
 		playerId = playerQuery.getSingleEntity()
 
@@ -101,7 +102,7 @@ ecs.registerTask({
 
 		const playerChunkId = playerChunkIds[0]
 
-		const playerPositions = getComponentData(playerChunkId, position)
+		const playerPositions = ecs.getComponentData(playerChunkId, position)
 		playerX = playerPositions.x[0]
 		playerY = playerPositions.y[0]
 
@@ -116,7 +117,7 @@ ecs.registerTask({
 
 		const cameraChunkIds = cameraQuery.getChunks()
 		if (cameraChunkIds.length > 0) {
-			const camZoomData = getComponentData(cameraChunkIds[0], zoom)
+			const camZoomData = ecs.getComponentData(cameraChunkIds[0], zoom)
 			camZoom = camZoomData.value[0]
 		}
 
@@ -155,3 +156,4 @@ function show() {
 function hide() {
 	cursorGraphic.visible = false
 }
+

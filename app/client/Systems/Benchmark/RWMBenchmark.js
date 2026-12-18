@@ -1,15 +1,4 @@
-const { engine } = await import(`@client/Engine.js`)
-const { ecs } = engine.getManagers()
-
-import {
-	getQuery,
-	compile,
-	instantiate,
-	getComponentData,
-	getChunkSize,
-	markComponentDirty,
-	destroyEntitiesInChunk,
-} from '@core/systemAPI.js'
+const ecs = await import(`@core/ecs.js`)
 
 const { position, velocity, rwmTag } = ecs.getComponentIDs()
 
@@ -18,7 +7,7 @@ const { position, velocity, rwmTag } = ecs.getComponentIDs()
  * velocity each frame and marks the whole `position` component dirty.
  */
 
-const query = getQuery({ with: [position, velocity, rwmTag] })
+const query = ecs.getQuery({ with: [position, velocity, rwmTag] })
 let entityCount = 0
 let creationPayload = null
 
@@ -30,7 +19,7 @@ ecs.registerTask({
 		//2m+ stable
 		entityCount = 3_000_000
 
-		creationPayload = compile(
+		creationPayload = ecs.compile(
 			{
 				position: { x: 0, y: 0 },
 				velocity: { x: 10, y: 10 },
@@ -39,7 +28,9 @@ ecs.registerTask({
 			{ count: entityCount },
 		)
 
-		spawnEntities()
+		console.log(`RWMBenchmark (SoA): Spawning ${entityCount} entities...`)
+		ecs.createEntity(creationPayload, entityCount)
+		console.log(`RWMBenchmark (SoA): Finished queueing ${entityCount} entities for creation.`)
 	},
 })
 
@@ -53,9 +44,9 @@ ecs.registerTask({
 		const chunkIds = query.getChunks()
 		for (let i = 0; i < chunkIds.length; i++) {
 			const chunkId = chunkIds[i]
-			const positions = getComponentData(chunkId, position)
-			const velocities = getComponentData(chunkId, velocity)
-			const chunkSize = getChunkSize(chunkId)
+			const positions = ecs.getComponentData(chunkId, position)
+			const velocities = ecs.getComponentData(chunkId, velocity)
+			const chunkSize = ecs.getChunkSize(chunkId)
 
 			for (let j = 0; j < chunkSize; j++) {
 				positions.x[j] += velocities.x[j] * deltaTime
@@ -63,13 +54,7 @@ ecs.registerTask({
 			}
 
 			// Since we modify every entity, mark the whole component type as dirty.
-			markComponentDirty(chunkId, position)
+			ecs.markComponentDirty(chunkId, position)
 		}
 	},
 })
-
-function spawnEntities() {
-	console.log(`RWMBenchmark (SoA): Spawning ${entityCount} entities...`)
-	instantiate(creationPayload, entityCount)
-	console.log(`RWMBenchmark (SoA): Finished queueing ${entityCount} entities for creation.`)
-}

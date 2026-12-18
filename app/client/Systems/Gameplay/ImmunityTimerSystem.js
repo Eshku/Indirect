@@ -1,29 +1,9 @@
 const { engine } = await import(`@client/Engine.js`)
-const { ecs } = engine.getManagers()
-
-import {
-	getQuery,
-	getComponentData,
-	getEntities,
-	createScratchBuffer,
-	getEnabled,
-	disableComponent,
-} from '@core/systemAPI.js'
+const ecs = await import('@core/ecs.js')
 
 const { immunity } = ecs.getComponentIDs()
 
-/**
- * Ticks down the timer for active 'immunity' effects and disables them when they
- * expire. Separates timing logic from any visual effects associated with immunity.
- */
-
-
-
-const query = getQuery({
-	with: [immunity],
-})
-// -- scratch --
-let scratchBuffer = createScratchBuffer()
+const { player } = ecs.getSingletons()
 
 ecs.registerTask({
 	name: 'ImmunityTimer',
@@ -32,24 +12,18 @@ ecs.registerTask({
 	reads: [immunity],
 	writes: [immunity],
 	function: ({ deltaTime }) => {
-		const chunkIds = query.getChunks()
-		for (let i = 0; i < chunkIds.length; i++) {
-			const chunkId = chunkIds[i]
-			const immunities = getComponentData(chunkId, immunity)
-			getEntities(chunkId) // kept for parity with the original loop
+		if (!ecs.isComponentEnabledById(player, immunity)) return
 
-			const enabledCount = getEnabled(chunkId, immunity, scratchBuffer)
+		const chunkId = ecs.getEntityChunkId(player)
+		const indexInChunk = ecs.getEntityIndexInChunk(player)
+		const immunities = ecs.getComponentData(chunkId, immunity)
 
-			for (let j = 0; j < enabledCount; j++) {
-				const indexInChunk = scratchBuffer[j]
+		const newTime = Math.max(0, immunities.timer[indexInChunk] - deltaTime)
+		immunities.timer[indexInChunk] = newTime
 
-				const newTime = Math.max(0, immunities.timer[indexInChunk] - deltaTime)
-				immunities.timer[indexInChunk] = newTime
-
-				if (newTime <= 0) {
-					disableComponent(chunkId, indexInChunk, immunity)
-				}
-			}
+		if (newTime <= 0) {
+			ecs.disableComponent(chunkId, indexInChunk, immunity)
 		}
 	},
 })
+

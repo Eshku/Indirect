@@ -1,13 +1,6 @@
 const { engine } = await import(`@client/Engine.js`)
-const { ecs, assetManager } = engine.getManagers()
-
-import {
-	getQuery,
-	getComponentData,
-	getChunkSize,
-	getDirty,
-	createScratchBuffer,
-} from '@core/systemAPI.js'
+const ecs = await import('@core/ecs.js')
+const { assetManager } = engine.getManagers()
 
 const { viewable, position, rotation, scale, tint, visibility } = ecs.getComponentIDs()
 const { playerProjectile } = ecs.getComponentIDs()
@@ -20,23 +13,23 @@ const { playerProjectile } = ecs.getComponentIDs()
 
 
 
-const positionQuery = getQuery({
+const positionQuery = ecs.getQuery({
 	with: [viewable, position],
 	// Position is high-volatility.
 })
-const rotationQuery = getQuery({
+const rotationQuery = ecs.getQuery({
 	with: [viewable, rotation],
 	// Rotation is high-volatility.
 })
-const scaleQuery = getQuery({
+const scaleQuery = ecs.getQuery({
 	with: [viewable, scale],
 	modified: [scale], // Scale is low-volatility, changes are rare.
 })
-const tintQuery = getQuery({
+const tintQuery = ecs.getQuery({
 	with: [viewable, tint],
 	modified: [tint],
 })
-const visibilityQuery = getQuery({
+const visibilityQuery = ecs.getQuery({
 	with: [viewable, visibility],
 	// This query is intentionally NOT reactive on the broad-phase (`modified:`). We iterate all
 	// matching chunks and use the narrow-phase `getDirty` check below. This is because a
@@ -44,7 +37,7 @@ const visibilityQuery = getQuery({
 	// change in the same frame, as the broad-phase dirty flag is not transferred to the new chunk.
 })
 let displayObjectStorage = assetManager.displayObjectStorage
-let scratchBuffer = createScratchBuffer()
+let scratchBuffer = ecs.createScratchBuffer()
 
 ecs.registerTask({
 	name: 'SyncTransforms',
@@ -57,12 +50,12 @@ ecs.registerTask({
 		const positionChunkIds = positionQuery.getChunks()
 		for (let i = 0; i < positionChunkIds.length; i++) {
 			const chunkId = positionChunkIds[i]
-			const viewableRefs = getComponentData(chunkId, viewable).spriteRef
-			const positionArrays = getComponentData(chunkId, position)
+			const viewableRefs = ecs.getComponentData(chunkId, viewable).spriteRef
+			const positionArrays = ecs.getComponentData(chunkId, position)
 
 			const posX = positionArrays.x
 			const posY = positionArrays.y
-			const chunkSize = getChunkSize(chunkId)
+			const chunkSize = ecs.getChunkSize(chunkId)
 
 			for (let indexInChunk = 0; indexInChunk < chunkSize; indexInChunk++) {
 				const spriteRef = viewableRefs[indexInChunk]
@@ -77,11 +70,11 @@ ecs.registerTask({
 		const rotationChunkIds = rotationQuery.getChunks()
 		for (let i = 0; i < rotationChunkIds.length; i++) {
 			const chunkId = rotationChunkIds[i]
-			const viewableRefs = getComponentData(chunkId, viewable).spriteRef
-			const rotationArrays = getComponentData(chunkId, rotation)
+			const viewableRefs = ecs.getComponentData(chunkId, viewable).spriteRef
+			const rotationArrays = ecs.getComponentData(chunkId, rotation)
 
 			const angle = rotationArrays.angle
-			const chunkSize = getChunkSize(chunkId)
+			const chunkSize = ecs.getChunkSize(chunkId)
 
 			for (let indexInChunk = 0; indexInChunk < chunkSize; indexInChunk++) {
 				const spriteRef = viewableRefs[indexInChunk]
@@ -95,14 +88,14 @@ ecs.registerTask({
 		const scaleChunkIds = scaleQuery.getChunks()
 		for (let i = 0; i < scaleChunkIds.length; i++) {
 			const chunkId = scaleChunkIds[i]
-			const viewableRefs = getComponentData(chunkId, viewable).spriteRef
-			const scaleArrays = getComponentData(chunkId, scale)
+			const viewableRefs = ecs.getComponentData(chunkId, viewable).spriteRef
+			const scaleArrays = ecs.getComponentData(chunkId, scale)
 
 			const scaleX = scaleArrays.x
 			const scaleY = scaleArrays.y
 
 			// Get the indices of entities whose `scale` component has changed.
-			const changedCount = getDirty(chunkId, scale, scratchBuffer)
+			const changedCount = ecs.getDirty(chunkId, scale, scratchBuffer)
 
 			for (let j = 0; j < changedCount; j++) {
 				const indexInChunk = scratchBuffer[j]
@@ -116,11 +109,11 @@ ecs.registerTask({
 		const tintChunkIds = tintQuery.getChunks()
 		for (let i = 0; i < tintChunkIds.length; i++) {
 			const chunkId = tintChunkIds[i]
-			const viewableRefs = getComponentData(chunkId, viewable).spriteRef
-			const tints = getComponentData(chunkId, tint)
+			const viewableRefs = ecs.getComponentData(chunkId, viewable).spriteRef
+			const tints = ecs.getComponentData(chunkId, tint)
 
 			// Get the indices of entities whose `tint` component has changed.
-			const changedCount = getDirty(chunkId, tint, scratchBuffer)
+			const changedCount = ecs.getDirty(chunkId, tint, scratchBuffer)
 			for (let j = 0; j < changedCount; j++) {
 				const indexInChunk = scratchBuffer[j]
 				const spriteRef = viewableRefs[indexInChunk]
@@ -138,11 +131,11 @@ ecs.registerTask({
 		const visibilityChunkIds = visibilityQuery.getChunks()
 		for (let i = 0; i < visibilityChunkIds.length; i++) {
 			const chunkId = visibilityChunkIds[i]
-			const viewableRefs = getComponentData(chunkId, viewable).spriteRef
-			const visibilities = getComponentData(chunkId, visibility)
+			const viewableRefs = ecs.getComponentData(chunkId, viewable).spriteRef
+			const visibilities = ecs.getComponentData(chunkId, visibility)
 
 			// Use the narrow-phase check to find entities whose visibility has changed since the last visual frame.
-			const changedCount = getDirty(chunkId, visibility, scratchBuffer)
+			const changedCount = ecs.getDirty(chunkId, visibility, scratchBuffer)
 			for (let j = 0; j < changedCount; j++) {
 				const indexInChunk = scratchBuffer[j]
 				const isVisible = !!visibilities.isVisible[indexInChunk]
@@ -154,3 +147,4 @@ ecs.registerTask({
 		}
 	},
 })
+

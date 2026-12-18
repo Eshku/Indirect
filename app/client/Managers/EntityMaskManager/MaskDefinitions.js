@@ -3,25 +3,25 @@
 const { componentManager } = await import(`@managers/ComponentManager/ComponentManager.js`)
 const { getConstantsForProperty } = await import(`@managers/ComponentManager/ComponentConstants.js`)
 
-	const {
-		lifecycleState,
-		hitFlash,
-		immunity,
-		weaponCooldown,
-		health,
-		hitHistory,
-		viewable,
-		scale,
-		reactivityComponent,
-		damageCollisionBuffer,
-		physicsCollisionBuffer,
-		spriteDescriptor,
-		tint,
-		visibility,
-		trackedTestComponent,
-		renderLayer,
-		maskTestComponent,
-	} = componentManager.getTypeIDs()
+const {
+	lifecycleState,
+	hitFlash,
+	immunity,
+	weaponCooldown,
+	health,
+	hitHistory,
+	viewable,
+	scale,
+	reactivityComponent,
+	damageCollisionBuffer,
+	physicsCollisionBuffer,
+	spriteDescriptor,
+	tint,
+	visibility,
+	trackedTestComponent,
+	renderLayer,
+	maskTestComponent,
+} = componentManager.getTypeIDs()
 
 const LIFECYCLE = getConstantsForProperty(lifecycleState, 'state')
 

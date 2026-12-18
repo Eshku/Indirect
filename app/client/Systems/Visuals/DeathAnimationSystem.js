@@ -1,23 +1,9 @@
-const { engine } = await import(`@client/Engine.js`)
-const { ecs } = engine.getManagers()
+const ecs = await import('@core/ecs.js')
 
-import {
-	getQuery,
-	getComponentData,
-	getEntities,
-	getEntityLocation,
-	getMaskId,
-	createScratchBuffer,
-	getIndicesFromMask,
-	clearBit,
-	setBit,
-	markEntityDirty,
-	markEntitiesDirtyById,
-	markComponentDirty,
-	compile,
-	instantiate,
-} from '@core/systemAPI.js'
+
 const { stringInterningTable } = await import(`@client/Indirect/StringInterningTable.js`)
+
+const _tmpLocation = { archetypeId: 0, chunkId: 0, indexInChunk: 0 }
 
 const {
 	lifecycleState,
@@ -42,18 +28,18 @@ const EXPLOSIVE_DRONE_INFLATION_SCALE = 2.5 // Inflates to 250% of original size
 
 
 
-let isDyingMaskId = getMaskId('isDying')
-let isDeadMaskId = getMaskId('isDead')
-let isPooledMaskId = getMaskId('isPooled')
-let isActiveMaskId = getMaskId('isActive')
+let isDyingMaskId = ecs.getMaskId('isDying')
+let isDeadMaskId = ecs.getMaskId('isDead')
+let isPooledMaskId = ecs.getMaskId('isPooled')
+let isActiveMaskId = ecs.getMaskId('isActive')
 
-const query = getQuery({
+const query = ecs.getQuery({
 	with: [lifecycleState, scale, tint, visibility, position],
 })
-const pooledExplosionQuery = getQuery({
+const pooledExplosionQuery = ecs.getQuery({
 	with: [explosionEffectTag, lifecycleState], // Use the specific tag for pooling
 })
-let scratchBuffer = createScratchBuffer()
+let scratchBuffer = ecs.createScratchBuffer()
 let availablePooledExplosions = []
 let explosionPayload = null
 let explosionMutators = null
@@ -68,7 +54,7 @@ ecs.registerTask({
 		// --- Explosion Pooling & Creation ---
 
 		// Pre-compile the payload for creating NEW explosion effects.
-		explosionPayload = compile(EXPLOSION_PREFAB_NAME, {
+		explosionPayload = ecs.compile(EXPLOSION_PREFAB_NAME, {
 			count: MAX_EXPLOSIONS_PER_FRAME,
 			overrides: {
 				position: {}, // We will set this at runtime.
@@ -101,15 +87,15 @@ ecs.registerTask({
 		const chunkIds = query.getChunks()
 		for (let i = 0; i < chunkIds.length; i++) {
 			const chunkId = chunkIds[i]
-			const states = getComponentData(chunkId, lifecycleState) // Still needed for timer/duration
-			const isExplosiveChunk = !!getComponentData(chunkId, explosiveDroneTag)
+			const states = ecs.getComponentData(chunkId, lifecycleState) // Still needed for timer/duration
+			const isExplosiveChunk = !!ecs.getComponentData(chunkId, explosiveDroneTag)
 
 			let wasScaleChunkModified = false
 			let wasStateChunkModified = false
 			let wasTintChunkModified = false
 			let wasVisibilityChunkModified = false
 
-			const dyingCount = getIndicesFromMask(isDyingMaskId, chunkId, scratchBuffer)
+			const dyingCount = ecs.getIndicesFromMask(isDyingMaskId, chunkId, scratchBuffer)
 
 			for (let j = 0; j < dyingCount; j++) {
 				const indexInChunk = scratchBuffer[j]
@@ -129,8 +115,8 @@ ecs.registerTask({
 
 				// Progress goes from 0 to 1 as timer goes from duration to 0
 				const progress = 1.0 - newTime / states.duration[indexInChunk]
-				const scales = getComponentData(chunkId, scale)
-				const tints = getComponentData(chunkId, tint)
+				const scales = ecs.getComponentData(chunkId, scale)
+				const tints = ecs.getComponentData(chunkId, tint)
 
 				if (isExplosiveChunk) {
 					// Inflate animation for explosive drones
@@ -150,8 +136,8 @@ ecs.registerTask({
 					tints.a[indexInChunk] = newScale
 				}
 
-				markEntityDirty(chunkId, indexInChunk, scale)
-				markEntityDirty(chunkId, indexInChunk, tint)
+				ecs.markEntityDirty(chunkId, indexInChunk, scale)
+				ecs.markEntityDirty(chunkId, indexInChunk, tint)
 				wasScaleChunkModified = true
 				wasTintChunkModified = true
 
@@ -164,22 +150,22 @@ ecs.registerTask({
 				}
 			}
 
-			if (wasScaleChunkModified) markComponentDirty(chunkId, scale)
-			if (wasTintChunkModified) markComponentDirty(chunkId, tint)
-			if (wasStateChunkModified) markComponentDirty(chunkId, lifecycleState)
-			if (wasVisibilityChunkModified) markComponentDirty(chunkId, visibility)
+			if (wasScaleChunkModified) ecs.markComponentDirty(chunkId, scale)
+			if (wasTintChunkModified) ecs.markComponentDirty(chunkId, tint)
+			if (wasStateChunkModified) ecs.markComponentDirty(chunkId, lifecycleState)
+			if (wasVisibilityChunkModified) ecs.markComponentDirty(chunkId, visibility)
 		}
 
 		// After iterating all chunks, instantiate the batched explosions.
 		if (explosionsToSpawnCount > 0) {
-			instantiate(explosionPayload, explosionsToSpawnCount)
+			ecs.createEntity(explosionPayload, explosionsToSpawnCount)
 		}
 
 		// After processing, mark the chunks containing reused explosions as dirty for reactive systems.
 		for (const chunkId of modifiedChunksForReactiveSystems) {
-			markComponentDirty(chunkId, lifecycleState)
-			markComponentDirty(chunkId, tint)
-			markComponentDirty(chunkId, visibility)
+			ecs.markComponentDirty(chunkId, lifecycleState)
+			ecs.markComponentDirty(chunkId, tint)
+			ecs.markComponentDirty(chunkId, visibility)
 		}
 	},
 })
@@ -188,8 +174,8 @@ function _gatherPooledExplosions() {
 	availablePooledExplosions.length = 0
 	const chunkIds = pooledExplosionQuery.getChunks()
 	for (const chunkId of chunkIds) {
-		const entities = getEntities(chunkId)
-		const pooledCount = getIndicesFromMask(isPooledMaskId, chunkId, scratchBuffer)
+		const entities = ecs.getEntities(chunkId)
+		const pooledCount = ecs.getIndicesFromMask(isPooledMaskId, chunkId, scratchBuffer)
 		for (let i = 0; i < pooledCount; i++) {
 			const indexInChunk = scratchBuffer[i]
 			availablePooledExplosions.push(entities[indexInChunk])
@@ -198,8 +184,8 @@ function _gatherPooledExplosions() {
 }
 
 function _transitionToDead(chunkId, indexInChunk) {
-	const deathTriggers = getComponentData(chunkId, triggersOnDeath)
-	const positions = getComponentData(chunkId, position)
+	const deathTriggers = ecs.getComponentData(chunkId, triggersOnDeath)
+	const positions = ecs.getComponentData(chunkId, position)
 
 	// If the entity has a death trigger, add it to our spawn batch.
 	if (deathTriggers) {
@@ -223,13 +209,13 @@ function _transitionToDead(chunkId, indexInChunk) {
 	}
 
 	// Transition from DYING to DEAD
-	clearBit(isDyingMaskId, chunkId, indexInChunk)
-	setBit(isDeadMaskId, chunkId, indexInChunk)
+	ecs.clearBit(isDyingMaskId, chunkId, indexInChunk)
+	ecs.setBit(isDeadMaskId, chunkId, indexInChunk)
 
-	const states = getComponentData(chunkId, lifecycleState)
-	const scales = getComponentData(chunkId, scale)
-	const visibilities = getComponentData(chunkId, visibility)
-	const tints = getComponentData(chunkId, tint)
+	const states = ecs.getComponentData(chunkId, lifecycleState)
+	const scales = ecs.getComponentData(chunkId, scale)
+	const visibilities = ecs.getComponentData(chunkId, visibility)
+	const tints = ecs.getComponentData(chunkId, tint)
 
 	states.state[indexInChunk] = LIFECYCLE.DEAD
 
@@ -242,27 +228,27 @@ function _transitionToDead(chunkId, indexInChunk) {
 	tints.b[indexInChunk] = 1.0
 	tints.a[indexInChunk] = 1.0
 
-	markEntityDirty(chunkId, indexInChunk, lifecycleState)
-	markEntityDirty(chunkId, indexInChunk, visibility)
-	markEntityDirty(chunkId, indexInChunk, tint)
-	markEntityDirty(chunkId, indexInChunk, scale)
+	ecs.markEntityDirty(chunkId, indexInChunk, lifecycleState)
+	ecs.markEntityDirty(chunkId, indexInChunk, visibility)
+	ecs.markEntityDirty(chunkId, indexInChunk, tint)
+	ecs.markEntityDirty(chunkId, indexInChunk, scale)
 }
 
 function _reuseExplosion(entityId, newX, newY) {
-	const location = getEntityLocation(entityId)
+	const location = ecs.getEntityLocation(entityId, _tmpLocation)
 	if (!location) return
 	const { chunkId, indexInChunk } = location
 
-	const states = getComponentData(chunkId, lifecycleState)
-	const visibilities = getComponentData(chunkId, visibility)
-	const positions = getComponentData(chunkId, position)
-	const aoeDatas = getComponentData(chunkId, areaOfEffectDamage)
-	const lifetimes = getComponentData(chunkId, lifetime)
+	const states = ecs.getComponentData(chunkId, lifecycleState)
+	const visibilities = ecs.getComponentData(chunkId, visibility)
+	const positions = ecs.getComponentData(chunkId, position)
+	const aoeDatas = ecs.getComponentData(chunkId, areaOfEffectDamage)
+	const lifetimes = ecs.getComponentData(chunkId, lifetime)
 
 	// Reset state for reuse
 	// Manually flip the state bits for this reused entity.
-	clearBit(isPooledMaskId, chunkId, indexInChunk)
-	setBit(isActiveMaskId, chunkId, indexInChunk)
+	ecs.clearBit(isPooledMaskId, chunkId, indexInChunk)
+	ecs.setBit(isActiveMaskId, chunkId, indexInChunk)
 
 	states.state[indexInChunk] = LIFECYCLE.ACTIVE
 	visibilities.isVisible[indexInChunk] = 1
@@ -273,7 +259,8 @@ function _reuseExplosion(entityId, newX, newY) {
 
 	// Mark trackable components as dirty for same-frame reactivity.
 	// Narrow-phase marking for specific entities.
-	markEntitiesDirtyById(entityId, [lifecycleState, visibility, tint])
+	ecs.markEntitiesDirtyById(entityId, [lifecycleState, visibility, tint])
 	// Broad-phase marking for the chunk, so reactive systems pick it up.
 	modifiedChunksForReactiveSystems.add(chunkId)
 }
+

@@ -1,20 +1,4 @@
-const { engine } = await import(`@client/Engine.js`)
-const { ecs } = engine.getManagers()
-
-import {
-	getQuery,
-	getComponentData,
-	getEntities,
-	getMaskId,
-	createScratchBuffer,
-	getIndicesFromMask,
-	getDirty,
-	isBitSet,
-	isComponentEnabled,
-	enableComponent,
-	markEntityDirty,
-	markComponentDirty,
-} from '@core/systemAPI.js'
+const ecs = await import('@core/ecs.js')
 
 const { damageCollisionBuffer, damageable, damage, health, lifecycleState, hitFlash, hitHistory, immunity, playerTag } =
 	ecs.getComponentIDs()
@@ -27,25 +11,24 @@ const LIFECYCLE = ecs.getConstantsForProperty(lifecycleState, 'state')
  * invulnerability frames) and non-player damage (multi-target, accumulation).
  */
 
-const playerQuery = getQuery({
+const playerQuery = ecs.getQuery({
 	with: [playerTag, damageable, health, damageCollisionBuffer, lifecycleState, hitFlash, immunity],
 	modified: [damageCollisionBuffer],
 })
 
-const receiversQuery = getQuery({
+const receiversQuery = ecs.getQuery({
 	with: [damageable, health, damageCollisionBuffer, lifecycleState, hitFlash],
 	without: [playerTag],
 	modified: [damageCollisionBuffer],
 })
 
-const damagersQuery = getQuery({
+const damagersQuery = ecs.getQuery({
 	with: [damage, lifecycleState],
 })
 
-const piercingDamagersQuery = getQuery({
+const piercingDamagersQuery = ecs.getQuery({
 	with: [hitHistory, lifecycleState],
 })
-
 
 const damageCache = new Map()
 const hitHistoryChunkCache = new Map()
@@ -53,8 +36,8 @@ const hitHistoryIndexCache = new Map()
 const modifiedHealthChunks = new Set()
 const damagersToUpdate = new Set()
 
-let isActiveMaskId = getMaskId('isActive')
-let scratchBuffer = createScratchBuffer()
+let isActiveMaskId = ecs.getMaskId('isActive')
+let scratchBuffer = ecs.createScratchBuffer()
 
 let accumulatedDamage = 0
 let foundDamageValue = 0
@@ -78,7 +61,7 @@ ecs.registerTask({
 
 		// --- 3. Broad-Phase Dirty Marking ---
 		for (const chunkId of modifiedHealthChunks) {
-			markComponentDirty(chunkId, health)
+			ecs.markComponentDirty(chunkId, health)
 		}
 	},
 })
@@ -88,9 +71,9 @@ function _cacheDamagerData() {
 	const damagerChunkIds = damagersQuery.getChunks()
 	for (let i = 0; i < damagerChunkIds.length; i++) {
 		const chunkId = damagerChunkIds[i]
-		const damages = getComponentData(chunkId, damage)
-		const entities = getEntities(chunkId)
-		const activeCount = getIndicesFromMask(isActiveMaskId, chunkId, scratchBuffer)
+		const damages = ecs.getComponentData(chunkId, damage)
+		const entities = ecs.getEntities(chunkId)
+		const activeCount = ecs.getIndicesFromMask(isActiveMaskId, chunkId, scratchBuffer)
 		for (let j = 0; j < activeCount; j++) {
 			const indexInChunk = scratchBuffer[j]
 			damageCache.set(entities[indexInChunk], damages.value[indexInChunk])
@@ -102,8 +85,8 @@ function _cacheDamagerData() {
 	const piercingChunkIds = piercingDamagersQuery.getChunks()
 	for (let i = 0; i < piercingChunkIds.length; i++) {
 		const chunkId = piercingChunkIds[i]
-		const entities = getEntities(chunkId)
-		const activeCount = getIndicesFromMask(isActiveMaskId, chunkId, scratchBuffer)
+		const entities = ecs.getEntities(chunkId)
+		const activeCount = ecs.getIndicesFromMask(isActiveMaskId, chunkId, scratchBuffer)
 		for (let j = 0; j < activeCount; j++) {
 			const indexInChunk = scratchBuffer[j]
 			const entityId = entities[indexInChunk]
@@ -118,12 +101,12 @@ function _processPlayer() {
 	if (playerChunkIds.length === 0) return
 
 	const playerChunkId = playerChunkIds[0]
-	const changedCount = getDirty(playerChunkId, damageCollisionBuffer, scratchBuffer)
+	const changedCount = ecs.getDirty(playerChunkId, damageCollisionBuffer, scratchBuffer)
 
 	if (changedCount === 0) return
 
-	const isPlayerActive = isBitSet(isActiveMaskId, playerChunkId, 0)
-	const isPlayerInvulnerable = isComponentEnabled(playerChunkId, 0, immunity)
+	const isPlayerActive = ecs.isBitSet(isActiveMaskId, playerChunkId, 0)
+	const isPlayerInvulnerable = ecs.isComponentEnabled(playerChunkId, 0, immunity)
 
 	if (isPlayerActive && !isPlayerInvulnerable) {
 		_applyDamageToPlayer(playerChunkId)
@@ -134,12 +117,12 @@ function _applyDamageToPlayer(playerChunkId) {
 	_findFirstDamager(playerChunkId)
 
 	if (foundDamageValue > 0) {
-		const healths = getComponentData(playerChunkId, health)
+		const healths = ecs.getComponentData(playerChunkId, health)
 		healths.current[0] -= foundDamageValue
-		markEntityDirty(playerChunkId, 0, health)
+		ecs.markEntityDirty(playerChunkId, 0, health)
 		modifiedHealthChunks.add(playerChunkId)
 		_triggerPlayerInvulnerability(playerChunkId)
-		_triggerHitFlash(getEntities(playerChunkId)[0], playerChunkId, 0)
+		_triggerHitFlash(ecs.getEntities(playerChunkId)[0], playerChunkId, 0)
 	}
 }
 
@@ -148,13 +131,13 @@ function _processReceivers() {
 	for (let i = 0; i < receiverChunkIds.length; i++) {
 		const chunkId = receiverChunkIds[i]
 		// Get only the indices of entities whose collision buffer has changed.
-		const changedCount = getDirty(chunkId, damageCollisionBuffer, scratchBuffer)
+		const changedCount = ecs.getDirty(chunkId, damageCollisionBuffer, scratchBuffer)
 
 		for (let j = 0; j < changedCount; j++) {
 			const indexInChunk = scratchBuffer[j]
 
 			// Only process entities that are currently active.
-			if (isBitSet(isActiveMaskId, chunkId, indexInChunk)) {
+			if (ecs.isBitSet(isActiveMaskId, chunkId, indexInChunk)) {
 				_applyDamageToReceiver(chunkId, indexInChunk)
 			}
 		}
@@ -162,18 +145,18 @@ function _processReceivers() {
 }
 
 function _applyDamageToReceiver(chunkId, indexInChunk) {
-	const receiverEntityId = getEntities(chunkId)[indexInChunk]
+	const receiverEntityId = ecs.getEntities(chunkId)[indexInChunk]
 
 	// This method now has a side effect: it populates `accumulatedDamage`
 	// and `damagersToUpdate` instead of returning a new object.
 	_accumulateDamageForReceiver(receiverEntityId, chunkId, indexInChunk)
 
 	if (accumulatedDamage > 0) {
-		const healths = getComponentData(chunkId, health)
+		const healths = ecs.getComponentData(chunkId, health)
 		const newHealth = healths.current[indexInChunk] - accumulatedDamage
 
 		healths.current[indexInChunk] = newHealth
-		markEntityDirty(chunkId, indexInChunk, health)
+		ecs.markEntityDirty(chunkId, indexInChunk, health)
 		modifiedHealthChunks.add(chunkId)
 
 		//show red tint unconditionally.
@@ -191,7 +174,7 @@ function _accumulateDamageForReceiver(receiverEntityId, chunkId, indexInChunk) {
 	accumulatedDamage = 0
 	damagersToUpdate.clear()
 
-	const buffers = getComponentData(chunkId, damageCollisionBuffer)
+	const buffers = ecs.getComponentData(chunkId, damageCollisionBuffer)
 	const collisionCount = buffers.count[indexInChunk]
 
 	if (collisionCount === 0) {
@@ -246,7 +229,7 @@ function _findFirstDamager(playerChunkId) {
 	foundDamageValue = 0
 	foundDamagerId = null
 
-	const buffers = getComponentData(playerChunkId, damageCollisionBuffer)
+	const buffers = ecs.getComponentData(playerChunkId, damageCollisionBuffer)
 	const collisionCount = buffers.count[0]
 
 	for (let i = 0; i < collisionCount; i++) {
@@ -288,16 +271,16 @@ function _findFirstDamager(playerChunkId) {
 }
 
 function _triggerPlayerInvulnerability(playerChunkId) {
-	const immunities = getComponentData(playerChunkId, immunity)
+	const immunities = ecs.getComponentData(playerChunkId, immunity)
 	immunities.timer[0] = immunities.duration[0]
-	enableComponent(playerChunkId, 0, immunity)
+	ecs.enableComponent(playerChunkId, 0, immunity)
 }
 
 function _triggerHitFlash(receiverEntityId, chunkId, indexInChunk) {
-	const hitFlashes = getComponentData(chunkId, hitFlash)
+	const hitFlashes = ecs.getComponentData(chunkId, hitFlash)
 
 	hitFlashes.timer[indexInChunk] = hitFlashes.duration[indexInChunk]
-	enableComponent(chunkId, indexInChunk, hitFlash)
+	ecs.enableComponent(chunkId, indexInChunk, hitFlash)
 }
 
 function _isPiercingHitInvalid(damagerId, receiverId) {
@@ -308,7 +291,7 @@ function _isPiercingHitInvalid(damagerId, receiverId) {
 	}
 
 	const indexInChunk = hitHistoryIndexCache.get(damagerId)
-	const histories = getComponentData(historyChunkId, hitHistory)
+	const histories = ecs.getComponentData(historyChunkId, hitHistory)
 	const count = histories.count[indexInChunk]
 
 	if (count === 0) {
@@ -366,7 +349,7 @@ function _recordPiercingHit(damagerId, receiverId) {
 	}
 
 	const indexInChunk = hitHistoryIndexCache.get(damagerId)
-	const histories = getComponentData(historyChunkId, hitHistory)
+	const histories = ecs.getComponentData(historyChunkId, hitHistory)
 	const count = histories.count[indexInChunk]
 	const capacity = histories.capacity[indexInChunk]
 
@@ -428,5 +411,5 @@ function _recordPiercingHit(damagerId, receiverId) {
 			break
 	}
 
-	markEntityDirty(historyChunkId, indexInChunk, hitHistory)
+	ecs.markEntityDirty(historyChunkId, indexInChunk, hitHistory)
 }

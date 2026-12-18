@@ -33,14 +33,13 @@ export const TYPED_ARRAY_MAP = {
 export const componentInfo = [] // Indexed by typeID, stores parsed schema info
 export const componentConstants = [] // Indexed by typeID
 export const compiledDefaults = [] // Indexed by typeID
-export const componentBitFlags = [] // Indexed by typeID, stores BigInt bit flags
-export const componentNames = [] // Indexed by typeID
-export const componentNameToTypeID = new Map() // Maps lowercase name to typeID
-
 export const MAX_COMPONENTS = 256
 export const MASK_PARTS = Math.ceil(MAX_COMPONENTS / 64)
-export const EMPTY_BITMASK = 0n
 export const DIRTY_HISTORY_LENGTH = 64
+
+export const componentBitFlags = Array.from({ length: MAX_COMPONENTS }, () => 0n) // Indexed by typeID, stores 1n << (typeID % 64) for mask building
+export const componentNames = [] // Indexed by typeID
+export const componentNameToTypeID = new Map() // Maps lowercase name to typeID
 
 export let nextComponentTypeID = 0
 export const setNextComponentTypeID = id => (nextComponentTypeID = id)

@@ -1,29 +1,11 @@
-const { engine } = await import(`@client/Engine.js`)
-
-const { ecs } = engine.getManagers()
-
-import {
-	getQuery,
-	compile,
-	instantiate,
-	getChunkSize,
-	getEntities,
-	addComponent,
-	addComponentsToEntities,
-	removeComponent,
-	removeComponentsFromEntities,
-	setComponent,
-	setComponentSilent,
-	destroyEntity,
-	destroyEntitiesInChunk,
-} from '@core/systemAPI.js'
+const ecs = await import(`@core/ecs.js`)
 
 const benchmarkConfig = {
 	// Options: 'creation', 'creation_identical', 'creation_varied',
 	// 'destruction', 'destruction_bulk',
 	// 'structuralChange', 'structuralChangeBulk',
 	// 'setData', 'setDataSilent'
-	activeBenchmark: 'creation',
+	activeBenchmark: 'setData',
 
 	creation: {
 		entityCount: 0,
@@ -55,7 +37,7 @@ const benchmarkConfig = {
 	},
 	setData: {
 		entityCount: 100_000,
-		batchSize: 15_000, //6k
+		batchSize: 15_000, //15k
 	},
 	setDataSilent: {
 		entityCount: 100_000,
@@ -65,9 +47,9 @@ const benchmarkConfig = {
 
 const { position, velocity, componentA, componentB, commandBufferBenchmarkTag } = ecs.getComponentIDs()
 
-const benchmarkQuery = getQuery({ with: [commandBufferBenchmarkTag] })
-const addQuery = getQuery({ with: [commandBufferBenchmarkTag, componentA], without: [componentB] })
-const removeQuery = getQuery({ with: [commandBufferBenchmarkTag, componentA, componentB] })
+const benchmarkQuery = ecs.getQuery({ with: [commandBufferBenchmarkTag] })
+const addQuery = ecs.getQuery({ with: [commandBufferBenchmarkTag, componentA], without: [componentB] })
+const removeQuery = ecs.getQuery({ with: [commandBufferBenchmarkTag, componentA, componentB] })
 let creationPayload = null
 let addComponentPayload = null
 let setComponentPayload = null
@@ -104,7 +86,7 @@ function initEntityCommandBufferBenchmark() {
 		benchmarkConfig.setData.entityCount,
 		benchmarkConfig.setDataSilent.entityCount,
 	)
-	creationPayload = compile(
+	creationPayload = ecs.compile(
 		{
 			commandBufferBenchmarkTag: {},
 			componentA: {},
@@ -114,14 +96,14 @@ function initEntityCommandBufferBenchmark() {
 		{ count: maxEntityCount },
 	)
 
-	addComponentPayload = compile({ componentB: {} }, { count: benchmarkConfig.structuralChange.batchSize })
+	addComponentPayload = ecs.compile({ componentB: {} }, { count: benchmarkConfig.structuralChange.batchSize })
 
 	// 'set' payload is also pre-compiled. We will use its mutators in the loop.
-	setComponentPayload = compile({ position: { x: 99, y: 99 } }, { count: benchmarkConfig.setData.batchSize })
+	setComponentPayload = ecs.compile({ position: { x: 99, y: 99 } }, { count: benchmarkConfig.setData.batchSize })
 	setComponentMutators = setComponentPayload.buffers
 
 	// 'set' silent payload is also pre-compiled. We will use its mutators in the loop.
-	silentSetComponentPayload = compile(
+	silentSetComponentPayload = ecs.compile(
 		{ position: { x: 100, y: 100 } },
 		{ count: benchmarkConfig.setDataSilent.batchSize },
 	)
@@ -129,7 +111,7 @@ function initEntityCommandBufferBenchmark() {
 
 	// --- Varied Creation Payload (new API) ---
 	const variedConfig = benchmarkConfig.creation_varied
-	varyingCreationPayload = compile(
+	varyingCreationPayload = ecs.compile(
 		{
 			commandBufferBenchmarkTag: {},
 			componentA: {},
@@ -148,7 +130,7 @@ function initEntityCommandBufferBenchmark() {
 		benchmarkConfig.activeBenchmark !== 'creation_varied'
 	) {
 		const config = benchmarkConfig[benchmarkConfig.activeBenchmark]
-		instantiate(creationPayload, config.entityCount)
+		ecs.createEntity(creationPayload, config.entityCount)
 	}
 }
 
@@ -190,10 +172,10 @@ function _runCreation() {
 	const chunkIds = benchmarkQuery.getChunks()
 	for (let i = 0; i < chunkIds.length; i++) {
 		const chunkId = chunkIds[i]
-		if (getChunkSize(chunkId) > 0) destroyEntitiesInChunk(chunkId)
+		if (ecs.getChunkSize(chunkId) > 0) ecs.destroyEntitiesInChunk(chunkId)
 	}
 	for (let i = 0; i < config.batchSize; i++) {
-		instantiate(creationPayload)
+		ecs.createEntity(creationPayload)
 	}
 }
 
@@ -203,9 +185,9 @@ function _runCreationIdentical() {
 	const chunkIds = benchmarkQuery.getChunks()
 	for (let i = 0; i < chunkIds.length; i++) {
 		const chunkId = chunkIds[i]
-		if (getChunkSize(chunkId) > 0) destroyEntitiesInChunk(chunkId)
+		if (ecs.getChunkSize(chunkId) > 0) ecs.destroyEntitiesInChunk(chunkId)
 	}
-	instantiate(creationPayload, config.batchSize)
+	ecs.createEntity(creationPayload, config.batchSize)
 }
 
 function _runCreationVaried() {
@@ -214,29 +196,29 @@ function _runCreationVaried() {
 	const chunkIds = benchmarkQuery.getChunks()
 	for (let i = 0; i < chunkIds.length; i++) {
 		const chunkId = chunkIds[i]
-		if (getChunkSize(chunkId) > 0) destroyEntitiesInChunk(chunkId)
+		if (ecs.getChunkSize(chunkId) > 0) ecs.destroyEntitiesInChunk(chunkId)
 	}
 	// New implementation: mutate the pre-compiled payload's buffers before instantiating.
 	for (let i = 0; i < config.batchSize; i++) {
 		varyingCreationPayload.buffers.position.x[i] = Math.random() * 100
 		varyingCreationPayload.buffers.position.y[i] = Math.random() * 100
 	}
-	instantiate(varyingCreationPayload, config.batchSize)
+	ecs.createEntity(varyingCreationPayload, config.batchSize)
 }
 
 function _runDestruction() {
 	const config = benchmarkConfig.destruction
 	// Create entities to replace the ones destroyed in the previous frame.
-	instantiate(creationPayload, config.batchSize)
+	ecs.createEntity(creationPayload, config.batchSize)
 
 	let destroyedCount = 0
 	const chunkIds = benchmarkQuery.getChunks()
 	for (let i = 0; i < chunkIds.length; i++) {
 		const chunkId = chunkIds[i]
-		const entities = getEntities(chunkId)
-		for (let j = 0; j < getChunkSize(chunkId); j++) {
+		const entities = ecs.getEntities(chunkId)
+		for (let j = 0; j < ecs.getChunkSize(chunkId); j++) {
 			if (destroyedCount >= config.batchSize) break
-			destroyEntity(entities[j])
+			ecs.destroyEntity(entities[j])
 			destroyedCount++
 		}
 		if (destroyedCount >= config.batchSize) break
@@ -248,7 +230,7 @@ function _runDestructionBulk() {
 	// Ensure we have enough entities to destroy.
 	const currentCount = benchmarkQuery.count
 	if (currentCount < config.entityCount / 2) {
-		instantiate(creationPayload, config.entityCount - currentCount)
+		ecs.createEntity(creationPayload, config.entityCount - currentCount)
 	}
 
 	// Destroy a number of full chunks per frame as defined by batchSize.
@@ -256,7 +238,7 @@ function _runDestructionBulk() {
 	for (let i = 0; i < config.batchSize; i++) {
 		if (i >= chunkIds.length) break // Stop if we run out of chunks to destroy.
 		const chunkToDestroy = chunkIds[i]
-		if (getChunkSize(chunkToDestroy) > 0) destroyEntitiesInChunk(chunkToDestroy)
+		if (ecs.getChunkSize(chunkToDestroy) > 0) ecs.destroyEntitiesInChunk(chunkToDestroy)
 	}
 }
 
@@ -267,10 +249,10 @@ function _runStructuralChange() {
 		const chunkIds = addQuery.getChunks()
 		for (let i = 0; i < chunkIds.length; i++) {
 			const chunkId = chunkIds[i]
-			const entities = getEntities(chunkId)
-			for (let j = 0; j < getChunkSize(chunkId); j++) {
+			const entities = ecs.getEntities(chunkId)
+			for (let j = 0; j < ecs.getChunkSize(chunkId); j++) {
 				if (processedCount >= config.batchSize) break
-				addComponent(entities[j], addComponentPayload)
+				ecs.addComponent(entities[j], addComponentPayload)
 				processedCount++
 			}
 			if (processedCount >= config.batchSize) break
@@ -284,10 +266,10 @@ function _runStructuralChange() {
 		const chunkIds = removeQuery.getChunks()
 		for (let i = 0; i < chunkIds.length; i++) {
 			const chunkId = chunkIds[i]
-			const entities = getEntities(chunkId)
-			for (let j = 0; j < getChunkSize(chunkId); j++) {
+			const entities = ecs.getEntities(chunkId)
+			for (let j = 0; j < ecs.getChunkSize(chunkId); j++) {
 				if (processedCount >= config.batchSize) break
-				removeComponent(entities[j], componentB)
+				ecs.removeComponent(entities[j], componentB)
 				processedCount++
 			}
 			if (processedCount >= config.batchSize) break
@@ -304,11 +286,11 @@ function _runStructuralChangeBulk() {
 
 	if (isAdding) {
 		const entities = Array.from(
-			addQuery.getChunks().flatMap(chunkId => Array.from(getEntities(chunkId).slice(0, getChunkSize(chunkId)))),
+			addQuery.getChunks().flatMap(chunkId => Array.from(ecs.getEntities(chunkId).slice(0, ecs.getChunkSize(chunkId)))),
 		).slice(0, config.batchSize)
 
 		if (entities.length > 0) {
-			addComponentsToEntities(entities, addComponentPayload)
+			ecs.addComponentsToEntities(entities, addComponentPayload)
 		}
 
 		if (entities.length < config.batchSize) {
@@ -316,11 +298,11 @@ function _runStructuralChangeBulk() {
 		}
 	} else {
 		const entities = Array.from(
-			removeQuery.getChunks().flatMap(chunkId => Array.from(getEntities(chunkId).slice(0, getChunkSize(chunkId)))),
+			removeQuery.getChunks().flatMap(chunkId => Array.from(ecs.getEntities(chunkId).slice(0, ecs.getChunkSize(chunkId)))),
 		).slice(0, config.batchSize)
 
 		if (entities.length > 0) {
-			removeComponentsFromEntities(entities, [componentB])
+			ecs.removeComponentsFromEntities(entities, [componentB])
 		}
 
 		if (entities.length < config.batchSize) {
@@ -340,10 +322,10 @@ function _runSetData() {
 	const chunkIds = benchmarkQuery.getChunks()
 	for (let i = 0; i < chunkIds.length; i++) {
 		const chunkId = chunkIds[i]
-		const entities = getEntities(chunkId)
-		for (let j = 0; j < getChunkSize(chunkId); j++) {
+		const entities = ecs.getEntities(chunkId)
+		for (let j = 0; j < ecs.getChunkSize(chunkId); j++) {
 			if (processedCount >= config.batchSize) break
-			setComponent(entities[j], setComponentPayload)
+			ecs.setComponent(entities[j], setComponentPayload)
 			processedCount++
 		}
 		if (processedCount >= config.batchSize) break
@@ -361,10 +343,10 @@ function _runSetDataSilent() {
 	const chunkIds = benchmarkQuery.getChunks()
 	for (let i = 0; i < chunkIds.length; i++) {
 		const chunkId = chunkIds[i]
-		const entities = getEntities(chunkId)
-		for (let j = 0; j < getChunkSize(chunkId); j++) {
+		const entities = ecs.getEntities(chunkId)
+		for (let j = 0; j < ecs.getChunkSize(chunkId); j++) {
 			if (processedCount >= config.batchSize) break
-			setComponentSilent(entities[j], silentSetComponentPayload)
+			ecs.setComponentSilent(entities[j], silentSetComponentPayload)
 			processedCount++
 		}
 		if (processedCount >= config.batchSize) break

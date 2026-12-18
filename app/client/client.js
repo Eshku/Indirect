@@ -4,7 +4,7 @@ const { engine } = await import('@client/Engine.js')
 
 await engine.init()
 
-const { gameManager, assetManager, layerManager, uiManager, inputManager, ecs } = engine.getManagers()
+const { gameManager, assetManager, layerManager, uiManager, inputManager, ecs, systemManager } = engine.getManagers()
 
 const setupLayers = () => {
 	// The order of layer creation determines the drawing order.
@@ -58,7 +58,7 @@ async function loadAtlas(atlasName) {
 const preload = async () => {
 	await loadAtlas('atlas')
 
-	await ecs.prefabManager.preload([
+	await ecs.preloadPrefabs([
 		'player',
 
 		'spinningDrone',
@@ -76,16 +76,17 @@ const preload = async () => {
 }
 
 const setupEntities = async () => {
-	ecs.instantiate('player')
+	const playerId = ecs.instantiate('player')
+	ecs.registerSingleton('player', playerId)
 
-	ecs.instantiate('cursor')
+	const cursorId = ecs.instantiate('cursor')
+	ecs.registerSingleton('cursor', cursorId)
 
-	ecs.instantiate('shield')
+	const shieldId = ecs.instantiate('shield')
+	ecs.registerSingleton('shield', shieldId)
 
-	//ecs.instantiate('spinningDrone') // created automatically
-	//ecs.instantiate('explosiveDrone') // created automatically
-
-	ecs.instantiate('spawnDirector')
+	const spawnDirectorId = ecs.instantiate('spawnDirector')
+	ecs.registerSingleton('spawnDirector', spawnDirectorId)
 }
 
 Logger.start('Setup')
@@ -94,8 +95,8 @@ setupLayers()
 await preload()
 await setupEntities()
 
-await ecs.systemManager.initAll()
+await systemManager.initAll()
 
 Logger.end('Setup')
 
-await ecs.systemManager.scheduler.start()
+await systemManager.scheduler.start()

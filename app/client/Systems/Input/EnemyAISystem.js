@@ -1,7 +1,6 @@
 const { engine } = await import(`@client/Engine.js`)
-const { ecs } = engine.getManagers()
+const ecs = await import('@core/ecs.js')
 
-import { getQuery, getComponentData, getMaskId, createScratchBuffer, getIndicesFromMask } from '@core/systemAPI.js'
 
 const { playerTag, enemyTag, position, movementIntent, aiParameters, circleCollider, lifecycleState } =
 	ecs.getComponentIDs()
@@ -24,16 +23,16 @@ const { playerTag, enemyTag, position, movementIntent, aiParameters, circleColli
  * natural "ring of threat".
  */
 
-const enemyQuery = getQuery({
+const enemyQuery = ecs.getQuery({
 	with: [enemyTag, position, movementIntent, aiParameters, lifecycleState],
 })
 
-const playerQuery = getQuery({
+const playerQuery = ecs.getQuery({
 	with: [playerTag, position],
 })
 
-const isActiveMaskId = getMaskId('isActive')
-const scratchBuffer = createScratchBuffer()
+const isActiveMaskId = ecs.getMaskId('isActive')
+const scratchBuffer = ecs.createScratchBuffer()
 let stopDistance = 0
 
 ecs.registerTask({
@@ -46,7 +45,7 @@ ecs.registerTask({
 		// them from clumping directly on top.
 		const playerChunkIds = playerQuery.getChunks()
 		const playerChunkId = playerChunkIds[0]
-		const playerColliders = getComponentData(playerChunkId, circleCollider)
+		const playerColliders = ecs.getComponentData(playerChunkId, circleCollider)
 		const playerRadius = playerColliders.radius[0]
 
 		// This stops at exact moment where enemies can still attack player - distance <= 32 for collision detection and stop distance.
@@ -68,7 +67,7 @@ ecs.registerTask({
 
 		const playerChunkId = playerChunkIds[0]
 
-		const playerPositions = getComponentData(playerChunkId, position)
+		const playerPositions = ecs.getComponentData(playerChunkId, position)
 
 		playerX = playerPositions.x[0]
 		playerY = playerPositions.y[0]
@@ -77,11 +76,11 @@ ecs.registerTask({
 
 		for (let i = 0; i < enemyChunkIds.length; i++) {
 			const chunkId = enemyChunkIds[i]
-			const enemyPositions = getComponentData(chunkId, position)
-			const enemyIntents = getComponentData(chunkId, movementIntent)
-			const enemyAIParams = getComponentData(chunkId, aiParameters)
+			const enemyPositions = ecs.getComponentData(chunkId, position)
+			const enemyIntents = ecs.getComponentData(chunkId, movementIntent)
+			const enemyAIParams = ecs.getComponentData(chunkId, aiParameters)
 
-			const activeCount = getIndicesFromMask(isActiveMaskId, chunkId, scratchBuffer)
+			const activeCount = ecs.getIndicesFromMask(isActiveMaskId, chunkId, scratchBuffer)
 			for (let j = 0; j < activeCount; j++) {
 				const indexInChunk = scratchBuffer[j]
 
@@ -155,3 +154,4 @@ ecs.registerTask({
 		}
 	},
 })
+

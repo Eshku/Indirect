@@ -1,5 +1,6 @@
 const { engine } = await import(`@client/Engine.js`)
-const { ecs, layerManager, physicsManager } = engine.getManagers()
+const ecs = await import('@core/ecs.js')
+const { layerManager, physicsManager, entityManager } = engine.getManagers()
 const { eventEmitter } = await import(`@core/Classes/EventEmitter.js`)
 const { NODE_STRIDE_U64 } = await import(`@core/DataStructures/SpatialHashGrid.js`)
 const { Easing } = await import(`@core/utils/easing.js`)
@@ -139,18 +140,18 @@ ecs.registerTask({
 
 					// This is a more performant, data-oriented way to check an entity's type.
 					// We get the archetype ID and check for component presence without string lookups.
-					const archetypeId = ecs.entityManager.getArchetypeForEntity(firstEntityId)
+					const archetypeId = entityManager.getArchetypeForEntity(firstEntityId)
 
 					let color = 0x808080 // Default grey for unknown
 					let alpha = 0.2
 
-					if (ecs.entityManager.archetypeHasComponent(archetypeId, playerTagId)) {
+					if (entityManager.archetypeHasComponent(archetypeId, playerTagId)) {
 						color = 0x40ff40 // Bright Green
 						alpha = 0.2
-					} else if (ecs.entityManager.archetypeHasComponent(archetypeId, enemyTagId)) {
+					} else if (entityManager.archetypeHasComponent(archetypeId, enemyTagId)) {
 						color = 0xff0000 // red
 						alpha = 0.2
-					} else if (ecs.entityManager.archetypeHasComponent(archetypeId, playerProjectileId)) {
+					} else if (entityManager.archetypeHasComponent(archetypeId, playerProjectileId)) {
 						color = 0x00ffff // Cyan
 						alpha = 0.1
 					}

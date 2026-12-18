@@ -1,30 +1,9 @@
 const { engine } = await import(`@client/Engine.js`)
-const { ecs, testManager } = engine.getManagers()
+const ecs = await import('@core/ecs.js')
+const { testManager, entityManager, entityMaskManager, systemManager } = engine.getManagers()
 const { describe, it, expect } = await import(`@managers/TestManager/TestAPI.js`)
 
 import * as Schema from '@managers/ComponentManager/ComponentSchema.js'
-import { ecs as ECS } from '@managers/EntityManager/ECS.js'
-
-import {
-	compile,
-	instantiate,
-	instantiateSilent,
-	getQuery,
-	getChunkSize,
-	getEntities,
-	getComponentData,
-	addComponent,
-	addComponentSilent,
-	removeComponent,
-	setComponent,
-	setComponents,
-	setComponentSilent,
-	setComponentsSilent,
-	destroyEntity,
-	createScratchBuffer,
-	flush,
-	getDirty,
-} from '@core/systemAPI.js'
 
 const { trackedTestComponent, componentA, componentB, componentC } = ecs.getComponentIDs()
 
@@ -82,14 +61,14 @@ let addPoolTagPayload = null
 
 function initReactivityTest() {
 	// The query used for iteration is reactive, for broad-phase filtering.
-	modifiedQuery = getQuery({ with: [trackedTestComponent], modified: [trackedTestComponent] })
+	modifiedQuery = ecs.getQuery({ with: [trackedTestComponent], modified: [trackedTestComponent] })
 
 	// A specific query to test if `added` is triggered on creation.
-	creationAddedQuery = getQuery({ with: [trackedTestComponent], added: [trackedTestComponent] })
+	creationAddedQuery = ecs.getQuery({ with: [trackedTestComponent], added: [trackedTestComponent] })
 
-	addedQuery = getQuery({ with: [trackedTestComponent, componentA], added: [componentA] })
-	removedQuery = getQuery({ with: [trackedTestComponent], removed: [componentC] })
-	combinedQuery = getQuery({
+	addedQuery = ecs.getQuery({ with: [trackedTestComponent, componentA], added: [componentA] })
+	removedQuery = ecs.getQuery({ with: [trackedTestComponent], removed: [componentC] })
+	combinedQuery = ecs.getQuery({
 		with: [trackedTestComponent], // Isolate from immediate test
 		modified: [trackedTestComponent],
 		added: [componentA],
@@ -97,45 +76,45 @@ function initReactivityTest() {
 	})
 
 	// Payloads for our test operations
-	addCompAPayload = compile({ componentA: {} })
-	modificationPayload = compile({ trackedTestComponent: { value: 1 } })
-	silentModificationPayload = compile({ trackedTestComponent: { value: 2 } })
-	combinedModificationPayload = compile({ trackedTestComponent: { value: 3 } })
+	addCompAPayload = ecs.compile({ componentA: {} })
+	modificationPayload = ecs.compile({ trackedTestComponent: { value: 1 } })
+	silentModificationPayload = ecs.compile({ trackedTestComponent: { value: 2 } })
+	combinedModificationPayload = ecs.compile({ trackedTestComponent: { value: 3 } })
 
 	// Queries for combined structural change tests
-	addedCQuery = getQuery({ with: [trackedTestComponent, componentC], added: [componentC] })
-	removedAQuery = getQuery({ with: [trackedTestComponent], removed: [componentA] })
+	addedCQuery = ecs.getQuery({ with: [trackedTestComponent, componentC], added: [componentC] })
+	removedAQuery = ecs.getQuery({ with: [trackedTestComponent], removed: [componentA] })
 
 	// A query to find the entity after its initial creation.
-	initQuery = getQuery({ with: [trackedTestComponent, componentC] })
-	addCompCPayload = compile({ componentC: {} })
+	initQuery = ecs.getQuery({ with: [trackedTestComponent, componentC] })
+	addCompCPayload = ecs.compile({ componentC: {} })
 
 	// --- Immediate Test Queries (isolated with componentA) ---
-	immediateAddedQuery = getQuery({ with: [componentA, componentB], added: [componentB] })
-	immediateModifiedQuery = getQuery({ with: [componentA], modified: [componentA] })
-	immediateRemovedQuery = getQuery({ with: [componentA], removed: [componentC] })
-	immediateInitQuery = getQuery({ with: [componentA, componentC], added: [componentA] })
+	immediateAddedQuery = ecs.getQuery({ with: [componentA, componentB], added: [componentB] })
+	immediateModifiedQuery = ecs.getQuery({ with: [componentA], modified: [componentA] })
+	immediateRemovedQuery = ecs.getQuery({ with: [componentA], removed: [componentC] })
+	immediateInitQuery = ecs.getQuery({ with: [componentA, componentC], added: [componentA] })
 
 	// --- Silent Test Queries ---
-	silentCreationQuery = getQuery({ with: [trackedTestComponent], without: [componentA] })
-	silentAddedQuery = getQuery({ with: [trackedTestComponent, componentA], added: [componentA] })
-	silentModifiedQuery = getQuery({ with: [trackedTestComponent], modified: [trackedTestComponent] })
+	silentCreationQuery = ecs.getQuery({ with: [trackedTestComponent], without: [componentA] })
+	silentAddedQuery = ecs.getQuery({ with: [trackedTestComponent, componentA], added: [componentA] })
+	silentModifiedQuery = ecs.getQuery({ with: [trackedTestComponent], modified: [trackedTestComponent] })
 
 	// --- Pooling Test Queries & Payloads ---
 	poolTag = componentA // Use componentA as our "isPooled" tag.
 	// Add componentB as a permanent tag to isolate this test's entity.
-	poolingTestActiveQuery = getQuery({ with: [trackedTestComponent, componentB], without: [poolTag] })
-	poolingTestPooledQuery = getQuery({ with: [trackedTestComponent, componentB, poolTag] })
-	poolingTestModifiedQuery = getQuery({
+	poolingTestActiveQuery = ecs.getQuery({ with: [trackedTestComponent, componentB], without: [poolTag] })
+	poolingTestPooledQuery = ecs.getQuery({ with: [trackedTestComponent, componentB, poolTag] })
+	poolingTestModifiedQuery = ecs.getQuery({
 		with: [trackedTestComponent, componentB],
 		without: [poolTag],
 		modified: [trackedTestComponent],
 	})
 
-	setTrackedValuePayload = compile({ trackedTestComponent: { value: 999 } })
-	resetTrackedValuePayload = compile({ trackedTestComponent: { value: 0 } })
+	setTrackedValuePayload = ecs.compile({ trackedTestComponent: { value: 999 } })
+	resetTrackedValuePayload = ecs.compile({ trackedTestComponent: { value: 0 } })
 	const poolTagName = Schema.componentNames[poolTag]
-	addPoolTagPayload = compile({ [poolTagName]: {} })
+	addPoolTagPayload = ecs.compile({ [poolTagName]: {} })
 
 	// Run the test suite via the TestManager
 	describe('Reactivity API (Deferred)', () => {
@@ -181,38 +160,38 @@ function initReactivityTest() {
 			// other tests (like different chunk capacities) from causing errors.
 			ecs.destroyAll()
 			// After a full reset, we must re-register the declarative masks.
-			ecs.entityMaskManager.registerDeclarativeMasks()
-			flush()
+			entityMaskManager.registerDeclarativeMasks()
+			ecs.flush()
 
 			// Get the current version from the game loop to make the test realistic.
-			const lastVersionBeforeAction = ecs.systemManager.scheduler.globalVersion
+			const lastVersionBeforeAction = systemManager.scheduler.globalVersion
 			const versionOfAction = lastVersionBeforeAction + 1
 
 			// 1. Setup: Create two entities in the same chunk.
-			const payload = compile({ trackedTestComponent: { value: 0 } })
-			instantiate(payload, 1) // This will be at index 0, the one we move.
-			instantiate(payload, 1) // This will be at index 1, the one we swap and test.
-			flush(versionOfAction) // Flush with a version to ensure consistency
+			const payload = ecs.compile({ trackedTestComponent: { value: 0 } })
+			ecs.createEntity(payload, 1) // This will be at index 0, the one we move.
+			ecs.createEntity(payload, 1) // This will be at index 1, the one we swap and test.
+			ecs.flush(versionOfAction) // Flush with a version to ensure consistency
 
 			// Make the query specific to the archetype *before* the structural change.
-			const query = getQuery({ with: [trackedTestComponent], without: [componentA] })
+			const query = ecs.getQuery({ with: [trackedTestComponent], without: [componentA] })
 			const chunkIds = query.getChunks()
 			expect(chunkIds.length).toBe(1, 'Expected all test entities to be in a single chunk.')
 			const chunkId = chunkIds[0]
 
 			// Ensure we have the correct number of entities before proceeding.
-			const initialSize = getChunkSize(chunkId)
+			const initialSize = ecs.getChunkSize(chunkId)
 			expect(initialSize).toBe(2, 'Chunk should contain exactly 2 entities before the test action.')
 
-			const entities = getEntities(chunkId) // Correctly get entities from the chunk
+			const entities = ecs.getEntities(chunkId) // Correctly get entities from the chunk
 			const entityToMove = entities[0] // Entity at index 0
 			const entityToSwapAndTest = entities[1] // Entity at index 1
 
 			// 2. Action: Mark the entity that will be swapped as dirty.
 			// Then, in the same frame, trigger a structural change on the *other* entity.
-			ecs.entityManager.markEntityDirtyById(entityToSwapAndTest, trackedTestComponent, versionOfAction)
-			addComponent(entityToMove, addCompAPayload)
-			flush(versionOfAction)
+			entityManager.markEntityDirtyById(entityToSwapAndTest, trackedTestComponent, versionOfAction)
+			ecs.addComponent(entityToMove, addCompAPayload)
+			ecs.flush(versionOfAction)
 
 			// 3. Verification: The `addComponent` moved entityToMove. entityToSwapAndTest was
 			// swapped into its place (index 0). The dirty flag must be preserved.
@@ -226,14 +205,8 @@ function initReactivityTest() {
 			expect(finalChunkIds.length).toBe(1, 'The original chunk should still exist and match the query.')
 			expect(finalChunkIds[0]).toBe(chunkId, 'The chunk ID should be the same.')
 
-			const scratchBuffer = createScratchBuffer()
-			const dirtyCount = ecs.entityManager.getDirty(
-				chunkId,
-				trackedTestComponent,
-				lastVersionBeforeAction,
-				versionOfAction,
-				scratchBuffer,
-			)
+			const scratchBuffer = ecs.createScratchBuffer()
+			const dirtyCount = ecs.getDirty(chunkId, trackedTestComponent, scratchBuffer)
 			expect(dirtyCount).toBe(1, 'Narrow-phase should find the dirty swapped entity in its original chunk')
 			expect(scratchBuffer[0]).toBe(0, 'The dirty entity should now be at index 0 after the swap')
 		})
@@ -244,47 +217,41 @@ function initReactivityTest() {
 
 			ecs.destroyAll()
 			// After a full reset, we must re-register the declarative masks.
-			ecs.entityMaskManager.registerDeclarativeMasks()
-			flush()
+			entityMaskManager.registerDeclarativeMasks()
+			ecs.flush()
 
-			const lastVersionBeforeAction = ecs.systemManager.scheduler.globalVersion
+			const lastVersionBeforeAction = systemManager.scheduler.globalVersion
 			const versionOfAction = lastVersionBeforeAction + 1
 
 			// 1. Setup: Create two entities in the same chunk.
 			// Use instantiateSilent to ensure the entities start in a truly clean state,
 			// which is the premise of this specific test.
-			const payload = compile({ trackedTestComponent: { value: 0 } })
-			instantiateSilent(payload, 1) // This will be at index 0, the one we mark dirty and move.
-			instantiateSilent(payload, 1) // This will be at index 1, the clean one we will swap.
-			flush() // Flush creation
+			const payload = ecs.compile({ trackedTestComponent: { value: 0 } })
+			ecs.createEntitySilent(payload, 1) // This will be at index 0, the one we mark dirty and move.
+			ecs.createEntitySilent(payload, 1) // This will be at index 1, the clean one we will swap.
+			ecs.flush() // Flush creation
 
-			const query = getQuery({ with: [trackedTestComponent], without: [componentA] })
+			const query = ecs.getQuery({ with: [trackedTestComponent], without: [componentA] })
 			const chunkIds = query.getChunks()
 			expect(chunkIds.length).toBe(1, 'Expected all test entities to be in a single chunk.')
 			const chunkId = chunkIds[0]
 
-			const initialSize = getChunkSize(chunkId)
+			const initialSize = ecs.getChunkSize(chunkId)
 			expect(initialSize).toBe(2, 'Chunk should contain exactly 2 entities before the test action.')
 
-			const entities = getEntities(chunkId)
+			const entities = ecs.getEntities(chunkId)
 			const entityToMarkAndMove = entities[0] // Entity at index 0
 			const cleanEntityToSwap = entities[1] // Entity at index 1
 
 			// 2. Action: Mark the first entity as dirty. Then, in the same frame, trigger a structural change on it.
-			ecs.entityManager.markEntityDirtyById(entityToMarkAndMove, trackedTestComponent, versionOfAction)
-			addComponent(entityToMarkAndMove, addCompAPayload)
-			flush(versionOfAction)
+			entityManager.markEntityDirtyById(entityToMarkAndMove, trackedTestComponent, versionOfAction)
+			ecs.addComponent(entityToMarkAndMove, addCompAPayload)
+			ecs.flush(versionOfAction)
 
 			// 3. Verification: The `addComponent` moved `entityToMarkAndMove`. `cleanEntityToSwap` was
 			// swapped into its place (index 0). The dirty flag from the slot must NOT be inherited.
-			const scratchBuffer = createScratchBuffer()
-			const dirtyCount = ecs.entityManager.getDirty(
-				chunkId,
-				trackedTestComponent,
-				lastVersionBeforeAction,
-				versionOfAction,
-				scratchBuffer,
-			)
+			const scratchBuffer = ecs.createScratchBuffer()
+			const dirtyCount = ecs.getDirty(chunkId, trackedTestComponent, scratchBuffer)
 
 			// The bug would cause dirtyCount to be 1. The correct behavior is 0.
 			expect(dirtyCount).toBe(0, 'A clean entity swapped into a dirty slot should not inherit the dirty flag.')
@@ -296,43 +263,37 @@ function initReactivityTest() {
 			// must not inherit the old one's dirty state.
 
 			ecs.destroyAll()
-			ecs.entityMaskManager.registerDeclarativeMasks()
-			flush()
+			entityMaskManager.registerDeclarativeMasks()
+			ecs.flush()
 
-			const lastVersionBeforeAction = ecs.systemManager.scheduler.globalVersion
+			const lastVersionBeforeAction = systemManager.scheduler.globalVersion
 			const versionOfAction = lastVersionBeforeAction + 1
 
 			// 1. Setup: Create two entities in the same chunk.
-			const payload = compile({ trackedTestComponent: { value: 0 } })
-			instantiateSilent(payload, 1) // Entity A at index 0
-			instantiateSilent(payload, 1) // Entity B at index 1 (the one we'll destroy)
-			flush()
+			const payload = ecs.compile({ trackedTestComponent: { value: 0 } })
+			ecs.createEntitySilent(payload, 1) // Entity A at index 0
+			ecs.createEntitySilent(payload, 1) // Entity B at index 1 (the one we'll destroy)
+			ecs.flush()
 
-			const query = getQuery({ with: [trackedTestComponent] })
+			const query = ecs.getQuery({ with: [trackedTestComponent] })
 			const chunkId = query.getChunks()[0]
-			expect(getChunkSize(chunkId)).toBe(2, 'Chunk should contain 2 entities before action.')
+			expect(ecs.getChunkSize(chunkId)).toBe(2, 'Chunk should contain 2 entities before action.')
 
-			const entities = getEntities(chunkId)
+			const entities = ecs.getEntities(chunkId)
 			const entityToDestroy = entities[1] // The entity at the end of the chunk
 
 			// 2. Action: Mark the last entity as dirty, then destroy it in the same frame.
-			ecs.entityManager.markEntityDirtyById(entityToDestroy, trackedTestComponent, versionOfAction)
-			destroyEntity(entityToDestroy)
-			flush(versionOfAction)
+			entityManager.markEntityDirtyById(entityToDestroy, trackedTestComponent, versionOfAction)
+			ecs.destroyEntity(entityToDestroy)
+			ecs.flush(versionOfAction)
 
 			// 3. Action: Create a new, clean entity. It should recycle the slot at index 1.
-			instantiateSilent(payload, 1)
-			flush()
+			ecs.createEntitySilent(payload, 1)
+			ecs.flush()
 
 			// 4. Verification: The new entity at index 1 must be clean.
-			const scratchBuffer = createScratchBuffer()
-			const dirtyCount = ecs.entityManager.getDirty(
-				chunkId,
-				trackedTestComponent,
-				lastVersionBeforeAction,
-				versionOfAction,
-				scratchBuffer,
-			)
+			const scratchBuffer = ecs.createScratchBuffer()
+			const dirtyCount = ecs.getDirty(chunkId, trackedTestComponent, scratchBuffer)
 			expect(dirtyCount).toBe(0, 'A new entity in a recycled end-of-chunk slot should not inherit the dirty flag.')
 		})
 
@@ -343,42 +304,36 @@ function initReactivityTest() {
 			// processing doesn't interfere with the immediate dirty flag.
 			ecs.destroyAll()
 			// After a full reset, we must re-register the declarative masks.
-			ecs.entityMaskManager.registerDeclarativeMasks()
-			flush()
+			entityMaskManager.registerDeclarativeMasks()
+			ecs.flush()
 
-			const lastVersionBeforeAction = ecs.systemManager.scheduler.globalVersion
+			const lastVersionBeforeAction = systemManager.scheduler.globalVersion
 			const versionOfAction = lastVersionBeforeAction + 1
 
 			// 1. Setup: Create two entities in the same chunk.
-			const payload = compile({ trackedTestComponent: { value: 0 } })
-			instantiate(payload, 1) // This will be entity A,
-			instantiate(payload, 1) // This will be entity B
-			flush()
+			const payload = ecs.compile({ trackedTestComponent: { value: 0 } })
+			ecs.createEntity(payload, 1) // This will be entity A,
+			ecs.createEntity(payload, 1) // This will be entity B
+			ecs.flush()
 
-			const query = getQuery({ with: [trackedTestComponent] })
+			const query = ecs.getQuery({ with: [trackedTestComponent] })
 			const chunkId = query.getChunks()[0]
-			const entities = getEntities(chunkId)
+			const entities = ecs.getEntities(chunkId)
 			const entityA_toMark = entities[0]
 			const entityB_toSet = entities[1]
 
 			// 2. Action: Mark entity A dirty directly. Queue a setComponent for entity B.
-			ecs.entityManager.markEntityDirtyById(entityA_toMark, trackedTestComponent, versionOfAction)
+			entityManager.markEntityDirtyById(entityA_toMark, trackedTestComponent, versionOfAction)
 
-			const setPayload = compile({ trackedTestComponent: { value: 99 } })
-			setComponent(entityB_toSet, setPayload)
+			const setPayload = ecs.compile({ trackedTestComponent: { value: 99 } })
+			ecs.setComponent(entityB_toSet, setPayload)
 
 			// 3. Flush commands.
-			flush(versionOfAction)
+			ecs.flush(versionOfAction)
 
 			// 4. Verification: Check for dirty entities in the next "tick".
-			const scratchBuffer = createScratchBuffer()
-			const dirtyCount = ecs.entityManager.getDirty(
-				chunkId,
-				trackedTestComponent,
-				lastVersionBeforeAction,
-				versionOfAction,
-				scratchBuffer,
-			)
+			const scratchBuffer = ecs.createScratchBuffer()
+			const dirtyCount = ecs.getDirty(chunkId, trackedTestComponent, scratchBuffer)
 
 			// We expect 2 dirty entities: one from markEntityDirtyById, one from setComponent.
 			expect(dirtyCount).toBe(2, 'Should find both the directly marked and the setComponent-marked entities')
@@ -410,11 +365,11 @@ function _runPoolingTest(lastVersion, currentVersion) {
 	switch (poolingTestPhase) {
 		case 'INIT': {
 			// Create an entity with a non-zero value to simulate a projectile that has flown some distance.
-			const payload = compile({
+			const payload = ecs.compile({
 				trackedTestComponent: { value: 12345 },
 				componentB: {}, // Add the permanent tag for isolation.
 			})
-			instantiate(payload, 1)
+			ecs.createEntity(payload, 1)
 			poolingTestPhase = 'INIT_CHECK'
 
 			break
@@ -425,7 +380,7 @@ function _runPoolingTest(lastVersion, currentVersion) {
 			const entityId = poolingTestActiveQuery.getSingleEntity()
 
 			poolingTestEntityId = entityId
-			const data = ECS.getComponent(poolingTestEntityId, 'trackedTestComponent')
+			const data = ecs.getComponentByName(poolingTestEntityId, 'trackedTestComponent')
 			expect(data.value).toBe(12345, '[PoolingTest] Initial value should be 12345')
 
 			poolingTestPhase = 'DEACTIVATE'
@@ -434,7 +389,7 @@ function _runPoolingTest(lastVersion, currentVersion) {
 
 		case 'DEACTIVATE': {
 			// "Pool" the entity by adding the tag component. This is a structural change.
-			addComponent(poolingTestEntityId, addPoolTagPayload)
+			ecs.addComponent(poolingTestEntityId, addPoolTagPayload)
 			poolingTestPhase = 'DEACTIVATE_CHECK'
 			break
 		}
@@ -449,7 +404,7 @@ function _runPoolingTest(lastVersion, currentVersion) {
 			)
 
 			// Verify the value is still the old, stale value.
-			const pooledData = ECS.getComponent(poolingTestEntityId, 'trackedTestComponent')
+			const pooledData = ecs.getComponentByName(poolingTestEntityId, 'trackedTestComponent')
 			expect(pooledData.value).toBe(12345, '[PoolingTest] Pooled value should still be 12345')
 
 			poolingTestPhase = 'REACTIVATE'
@@ -457,8 +412,8 @@ function _runPoolingTest(lastVersion, currentVersion) {
 		}
 
 		case 'REACTIVATE': {
-			removeComponent(poolingTestEntityId, poolTag)
-			setComponents(poolingTestEntityId, resetTrackedValuePayload)
+			ecs.removeComponent(poolingTestEntityId, poolTag)
+			ecs.setComponents(poolingTestEntityId, resetTrackedValuePayload)
 			poolingTestPhase = 'REACTIVATE_CHECK'
 			break
 		}
@@ -482,7 +437,7 @@ function _runPoolingTest(lastVersion, currentVersion) {
 			)
 
 			// Verify the component's value was reset by the setComponents command.
-			const finalData = ECS.getComponent(poolingTestEntityId, 'trackedTestComponent')
+			const finalData = ecs.getComponentByName(poolingTestEntityId, 'trackedTestComponent')
 			expect(finalData.value).toBe(0, '[PoolingTest] Reactivated value should be reset to 0')
 
 			poolingTestPhase = 'COMPLETE'
@@ -491,7 +446,7 @@ function _runPoolingTest(lastVersion, currentVersion) {
 
 		case 'COMPLETE': {
 			poolingTestComplete = true
-			ECS.destroyEntity(poolingTestEntityId)
+			ecs.destroyEntityImmediate(poolingTestEntityId)
 			resolvePoolingTest()
 			break
 		}
@@ -504,12 +459,12 @@ function _runDeferredTest() {
 		case 'INIT':
 			// On the first run, create the entity to be tested.
 			// It starts with componentA and componentC.
-			const creationPayload = compile({
+			const creationPayload = ecs.compile({
 				trackedTestComponent: { value: 0 },
 				componentC: {},
 			})
 			// Queue the creation command. Don't store the placeholder, we'll find the real entity next frame.
-			instantiate(creationPayload, 1)
+			ecs.createEntity(creationPayload, 1)
 			testPhase = 'INIT_CHECK'
 			break
 
@@ -518,8 +473,8 @@ function _runDeferredTest() {
 			const realEntityId = initQuery.getSingleEntity()
 
 			testEntityId = realEntityId
-			const location = ECS.getEntityLocation(realEntityId)
-			expect(location).toBeDefined()
+			const location = {}
+			expect(ecs.getEntityLocation(realEntityId, location)).toBeDefined()
 
 			// Test that createEntity marks trackable components as dirty for BROAD-PHASE queries.
 			// The entity was created at the end of the 'lastTick' frame. We are now in 'currentTick'.
@@ -532,8 +487,8 @@ function _runDeferredTest() {
 
 			// Verify NARROW-PHASE dirty marking on creation.
 
-			const scratch = createScratchBuffer()
-			const dirtyCount = getDirty(location.chunkId, trackedTestComponent, scratch)
+			const scratch = ecs.createScratchBuffer()
+			const dirtyCount = ecs.getDirty(location.chunkId, trackedTestComponent, scratch)
 			expect(dirtyCount).toBe(
 				1,
 				`[Deferred] createEntity should mark trackable component as dirty on the creation tick (narrow-phase).`,
@@ -565,7 +520,7 @@ function _runDeferredTest() {
 			// Use the default `setComponent` which now handles dirty tracking.
 			// The change will be applied at the end of this tick (`currentTick`),
 			// and we will check for it in the next tick.
-			setComponent(testEntityId, modificationPayload)
+			ecs.setComponent(testEntityId, modificationPayload)
 			testPhase = 'MODIFIED_CHECK'
 			break
 
@@ -578,7 +533,7 @@ function _runDeferredTest() {
 			// 2. Narrow-phase: For each changed chunk, get the specific entities that were dirty in this tick's range.
 			let modifiedCountAfterChange = 0
 			for (const chunkId of changedChunks) {
-				modifiedCountAfterChange += getDirty(chunkId, trackedTestComponent, [])
+				modifiedCountAfterChange += ecs.getDirty(chunkId, trackedTestComponent, [])
 			}
 			expect(modifiedCountAfterChange).toBe(
 				1,
@@ -600,7 +555,7 @@ function _runDeferredTest() {
 
 		case 'PERFORM_ADD':
 			// Use a command to add componentB. This causes an archetype change.
-			addComponent(testEntityId, addCompAPayload)
+			ecs.addComponent(testEntityId, addCompAPayload)
 			testPhase = 'ADDED_CHECK'
 			break
 
@@ -620,7 +575,7 @@ function _runDeferredTest() {
 
 		case 'PERFORM_REMOVAL':
 			// Use a command to remove componentC. This causes another archetype change.
-			removeComponent(testEntityId, componentC)
+			ecs.removeComponent(testEntityId, componentC)
 			testPhase = 'REMOVED_CHECK'
 			break
 
@@ -642,7 +597,7 @@ function _runDeferredTest() {
 			break
 
 		case 'PERFORM_SILENT_MODIFICATION':
-			setComponentsSilent(testEntityId, silentModificationPayload)
+			ecs.setComponentsSilent(testEntityId, silentModificationPayload)
 			testPhase = 'SILENT_CHECK'
 			break
 		case 'SILENT_CHECK':
@@ -659,8 +614,8 @@ function _runDeferredTest() {
 		case 'PERFORM_COMBINED_ADD_REMOVE':
 			// At this point, the entity has [trackedTestComponent, componentB].
 			// We will add componentC and remove componentA in the same frame.
-			addComponent(testEntityId, addCompCPayload)
-			removeComponent(testEntityId, componentA)
+			ecs.addComponent(testEntityId, addCompCPayload)
+			ecs.removeComponent(testEntityId, componentA)
 			testPhase = 'COMBINED_ADD_REMOVE_CHECK'
 			break
 
@@ -674,8 +629,8 @@ function _runDeferredTest() {
 		case 'PERFORM_MODIFY_AND_ADD':
 			// At this point, entity has [trackedTestComponent, componentC].
 			// We will modify trackedTestComponent and add componentB in the same frame.
-			setComponent(testEntityId, combinedModificationPayload)
-			addComponent(testEntityId, addCompAPayload)
+			ecs.setComponent(testEntityId, combinedModificationPayload)
+			ecs.addComponent(testEntityId, addCompAPayload)
 			testPhase = 'MODIFY_AND_ADD_CHECK'
 			break
 
@@ -688,7 +643,7 @@ function _runDeferredTest() {
 			// Narrow-phase check for the modification.
 			let modCount = 0
 			for (const chunkId of modChunks) {
-				modCount += getDirty(chunkId, trackedTestComponent, [])
+				modCount += ecs.getDirty(chunkId, trackedTestComponent, [])
 			}
 			expect(modCount).toBe(1, '[Deferred] Narrow-phase should find one modified entity during a structural move')
 
@@ -702,7 +657,7 @@ function _runDeferredTest() {
 
 		case 'COMPLETE':
 			testComplete = true
-			ECS.destroyEntity(testEntityId)
+			ecs.destroyEntityImmediate(testEntityId)
 			resolveTest() // Resolve the promise in the 'it' block.
 			break
 	}
@@ -714,8 +669,8 @@ function _runSilentTest() {
 	switch (silentTestPhase) {
 		case 'INIT': {
 			// Test instantiateSilent
-			const silentCreationPayload = compile({ trackedTestComponent: { value: 100 } })
-			instantiateSilent(silentCreationPayload, 1)
+			const silentCreationPayload = ecs.compile({ trackedTestComponent: { value: 100 } })
+			ecs.createEntitySilent(silentCreationPayload, 1)
 			silentTestPhase = 'CHECK_SILENT_CREATION'
 			break
 		}
@@ -735,7 +690,7 @@ function _runSilentTest() {
 			// Verify the entity was actually created.
 			silentTestEntityId = silentCreationQuery.getSingleEntity()
 			expect(silentTestEntityId).toBeDefined()
-			const data = ECS.getComponent(silentTestEntityId, 'trackedTestComponent')
+			const data = ecs.getComponentByName(silentTestEntityId, 'trackedTestComponent')
 			expect(data.value).toBe(100)
 
 			silentTestPhase = 'PERFORM_SILENT_ADD'
@@ -744,8 +699,8 @@ function _runSilentTest() {
 
 		case 'PERFORM_SILENT_ADD': {
 			// Test addComponentSilent
-			const silentAddPayload = compile({ componentA: {} })
-			addComponentSilent(silentTestEntityId, silentAddPayload)
+			const silentAddPayload = ecs.compile({ componentA: {} })
+			ecs.addComponentSilent(silentTestEntityId, silentAddPayload)
 			silentTestPhase = 'CHECK_SILENT_ADD'
 			break
 		}
@@ -762,16 +717,16 @@ function _runSilentTest() {
 			)
 
 			// Verify component was added.
-			expect(ECS.hasComponent(silentTestEntityId, 'componentA')).toBe(true)
+			expect(ecs.hasComponentByName(silentTestEntityId, 'componentA')).toBe(true)
 
 			silentTestPhase = 'PERFORM_SILENT_SET'
 			break
 		}
 
 		case 'PERFORM_SILENT_SET': {
-			// Test setComponentSilent (deferred)
-			const silentSetPayload = compile({ trackedTestComponent: { value: 200 } })
-			setComponentSilent(silentTestEntityId, silentSetPayload)
+			// Test ecs.setComponentSilent(deferred)
+			const silentSetPayload = ecs.compile({ trackedTestComponent: { value: 200 } })
+			ecs.setComponentSilent(silentTestEntityId, silentSetPayload)
 			silentTestPhase = 'CHECK_SILENT_SET'
 			break
 		}
@@ -784,7 +739,7 @@ function _runSilentTest() {
 			)
 
 			// Verify data was changed.
-			const setData = ECS.getComponent(silentTestEntityId, 'trackedTestComponent')
+			const setData = ecs.getComponentByName(silentTestEntityId, 'trackedTestComponent')
 			expect(setData.value).toBe(200)
 
 			silentTestPhase = 'COMPLETE'
@@ -793,7 +748,7 @@ function _runSilentTest() {
 
 		case 'COMPLETE': {
 			silentTestComplete = true
-			ECS.destroyEntity(silentTestEntityId)
+			ecs.destroyEntityImmediate(silentTestEntityId)
 			resolveSilentTest()
 			break
 		}
@@ -805,7 +760,7 @@ function _runImmediateTest() {
 
 	switch (immediateTestPhase) {
 		case 'INIT':
-			immediateTestEntityId = ECS.createEntity({
+			immediateTestEntityId = ecs.createEntityImmediate({
 				componentA: {},
 				componentC: {},
 			})
@@ -843,7 +798,7 @@ function _runImmediateTest() {
 
 		case 'IMMEDIATE_ADD':
 			// Add componentB immediately.
-			ECS.addComponent(immediateTestEntityId, 'componentB', {})
+			ecs.addComponentImmediate(immediateTestEntityId, 'componentB', {})
 			immediateTestPhase = 'IMMEDIATE_ADD_CHECK'
 			break
 
@@ -867,7 +822,7 @@ function _runImmediateTest() {
 
 		case 'IMMEDIATE_REMOVE':
 			// Remove componentC immediately.
-			ECS.removeComponent(immediateTestEntityId, 'componentC')
+			ecs.removeComponentImmediate(immediateTestEntityId, 'componentC')
 			immediateTestPhase = 'IMMEDIATE_REMOVE_CHECK'
 			break
 
@@ -891,7 +846,7 @@ function _runImmediateTest() {
 
 		case 'IMMEDIATE_COMPLETE':
 			immediateTestComplete = true
-			ECS.destroyEntity(immediateTestEntityId)
+			ecs.destroyEntityImmediate(immediateTestEntityId)
 			resolveImmediateTest()
 			break
 	}
@@ -910,3 +865,4 @@ ecs.registerTask({
 	type: 'main_thread',
 	function: updateReactivityTest,
 })
+

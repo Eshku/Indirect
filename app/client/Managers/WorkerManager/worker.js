@@ -144,7 +144,7 @@ class WorkerEntry {
 			const mpscQueueModuleUrl = new URL('../../Core/Algorithms/MPSCQueue.js', baseUrl)
 			const dequeModuleUrl = new URL('../../Core/Algorithms/WorkStealingDeque.js', baseUrl)
 			const componentSchemaModuleUrl = new URL('../../Managers/ComponentManager/ComponentSchema.js', baseUrl)
-			const kernelAPIModuleUrl = new URL('./Kernel.js', baseUrl)
+			const kernelAPIModuleUrl = new URL('../../Core/kernel.js', baseUrl)
 			const spatialHashGridModuleUrl = new URL('../../Core/DataStructures/SpatialHashGrid.js', baseUrl)
 
 			const [
@@ -198,7 +198,8 @@ class WorkerEntry {
 			}
 
 			// Make the parallel API globally available to all kernels in this worker.
-			self.kernel = new kernelAPIModule.Kernel({ entityStore })
+			kernelAPIModule.init({ entityStore })
+			self.kernel = kernelAPIModule
 			this.spatialHashGrid = new SpatialHashGrid(spatialHashGridSABs)
 			self.spatialHashGrid = this.spatialHashGrid // Make it available on the global worker scope so kernels can access it.
 

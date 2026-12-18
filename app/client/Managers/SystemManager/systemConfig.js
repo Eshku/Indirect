@@ -110,19 +110,20 @@ export const systemSchedule = [
 	'DependencySystemB',
 	'DependencySystemC', */
 
-	// --- CoreTests (init-only) ---
+	// --- CoreTests ---
 
 	/* 'SchemaTestSystem', */
 	/* 'PayloadCompilerTestSystem', */
 	/* 'GenerationalEntityTestSystem', */
 	/* 'EntityCommandBufferTestSystem', */
-
 	/* 'EntityMaskManagerTestSystem', */
 	/* 'EventChannelTestSystem', */
 	/* 'QueryTestSystem',  */
+	/* 'EcsCoreTestSystem', */
 
 	// --- TickTests ---
 	/* 'TimedSystemTest', */
+	/* 'TimingWheelTestSystem', */
 
 	/* 'ReactivityTestSystem', */
 

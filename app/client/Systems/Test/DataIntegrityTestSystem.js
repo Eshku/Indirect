@@ -1,20 +1,9 @@
 const { engine } = await import(`@client/Engine.js`)
-const { ecs } = engine.getManagers()
+const ecs = await import('@core/ecs.js')
+const { entityManager } = engine.getManagers()
 const { churnTag, churnData, verification, position, velocity, rotation, componentA, componentB } =
 	ecs.getComponentIDs()
 const { dataIntegrity } = ecs.getKernelIDs()
-
-import {
-	compile,
-	instantiate,
-	getQuery,
-	getEntities,
-	getChunkSize,
-	getComponentData,
-	setComponent,
-	destroyEntity,
-	destroyEntitiesInChunk,
-} from '@core/systemAPI.js'
 
 /**
  * DataIntegrityTestSystem — a critical data integrity test designed to detect stale
@@ -67,10 +56,10 @@ ecs.registerTask({
 	frequency: 'init',
 	type: 'main_thread',
 	function: () => {
-		churnQuery = getQuery({ with: [churnTag] })
-		query = getQuery({ with: [churnTag, churnData, verification] })
+		churnQuery = ecs.getQuery({ with: [churnTag] })
+		query = ecs.getQuery({ with: [churnTag, churnData, verification] })
 
-		verificationUpdatePayload = compile(
+		verificationUpdatePayload = ecs.compile(
 			{ verification: { status: 2 } }, // The data we want to set
 		)
 
@@ -100,13 +89,13 @@ const CHURN_TASK = ecs.registerTask({
 				// the SharedArchetypeHashMap resize mechanism.
 				for (let i = 0; i < creationBatchSize; i++) {
 					const variantData = archetypeVariants[archetypeVariantCounter]
-					const payload = compile({
+					const payload = ecs.compile({
 						churnTag: {},
 						churnData: { creationTick: currentVersion, entityId: 0n },
 						verification: { status: 0 },
 						...variantData,
 					})
-					instantiate(payload, 1)
+					ecs.createEntity(payload, 1)
 
 					archetypeVariantCounter = (archetypeVariantCounter + 1) % archetypeVariants.length
 				}
@@ -117,8 +106,8 @@ const CHURN_TASK = ecs.registerTask({
 			const churnChunkIds = churnQuery.getChunks()
 			for (let i = 0; i < churnChunkIds.length; i++) {
 				const chunkId = churnChunkIds[i]
-				const entities = getEntities(chunkId)
-				for (let j = 0; j < getChunkSize(chunkId); j++) {
+				const entities = ecs.getEntities(chunkId)
+				for (let j = 0; j < ecs.getChunkSize(chunkId); j++) {
 					if (Math.random() < destructionPercentage) {
 						entitiesToDestroy.push(entities[j])
 					}
@@ -126,7 +115,7 @@ const CHURN_TASK = ecs.registerTask({
 			}
 
 			for (const entityId of entitiesToDestroy) {
-				destroyEntity(entityId)
+				ecs.destroyEntity(entityId)
 			}
 		}
 	},
@@ -170,12 +159,12 @@ ecs.registerTask({
 		const chunkIds = query.getChunks()
 		for (let i = 0; i < chunkIds.length; i++) {
 			const chunkId = chunkIds[i]
-			const verifications = getComponentData(chunkId, verification)
-			const churnDataComponent = getComponentData(chunkId, churnData)
-			const entities = getEntities(chunkId)
-			//console.log(`Running integrity test chunk ${chunkId} with ${getChunkSize(chunkId)} entities.`)
+			const verifications = ecs.getComponentData(chunkId, verification)
+			const churnDataComponent = ecs.getComponentData(chunkId, churnData)
+			const entities = ecs.getEntities(chunkId)
+			//console.log(`Running integrity test chunk ${chunkId} with ${ecs.getChunkSize(chunkId)} entities.`)
 
-			for (let j = 0; j < getChunkSize(chunkId); j++) {
+			for (let j = 0; j < ecs.getChunkSize(chunkId); j++) {
 				// Check for failure status (-1) that hasn't been logged yet.
 
 				if (verifications.status[j] === -1) {
@@ -183,9 +172,11 @@ ecs.registerTask({
 					const storedEntityId = churnDataComponent.entityId[j]
 					const storedTick = churnDataComponent.creationTick[j]
 
+					const loc = {}
+					entityManager.getEntityLocation(entityId, loc)
 					console.error(`[ChurnTest] DATA CORRUPTION DETECTED!`, {
 						entityId: entityId.toString(),
-						location: ecs.entityManager.getEntityLocation(entityId),
+						location: loc,
 						message: 'Component data does not belong to this entity. Stale data from a recycled chunk slot.',
 						actualEntityId: entityId.toString(),
 						storedEntityId: storedEntityId.toString(),
@@ -193,7 +184,7 @@ ecs.registerTask({
 					})
 
 					// Mark as logged to prevent spamming the console every frame for the same error.
-					setComponent(entityId, verificationUpdatePayload)
+					ecs.setComponent(entityId, verificationUpdatePayload)
 				}
 			}
 		}
@@ -201,3 +192,4 @@ ecs.registerTask({
 	// reads verification + churnData -> resolver orders it AFTER the kernel (RAW).
 	reads: [verification, churnData],
 })
+

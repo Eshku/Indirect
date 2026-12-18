@@ -1,7 +1,7 @@
 const { engine } = await import(`@client/Engine.js`)
-const { ecs, layerManager, gameManager } = engine.getManagers()
-
-import { getQuery, getComponentData, getEntityLocation } from '@core/systemAPI.js'
+const ecs = await import('@core/ecs.js')
+const { layerManager, gameManager } = engine.getManagers()
+import { payloadCompiler } from '@managers/SystemManager/PayloadCompiler.js'
 
 const { playerTag, position, zoom, cameraTag } = ecs.getComponentIDs()
 
@@ -22,12 +22,14 @@ let cameraIndexInChunk = 0
 let cameraPositionComponent = null
 let cameraZoomComponent = null
 
+const _tmpLocation = { archetypeId: 0, chunkId: 0, indexInChunk: 0 }
+
 ecs.registerTask({
 	name: 'Camera Init',
 	frequency: 'init',
 	type: 'main_thread',
 	function: () => {
-		playerQuery = getQuery({
+		playerQuery = ecs.getQuery({
 			with: [playerTag, position],
 		})
 
@@ -55,21 +57,23 @@ ecs.registerTask({
 		cameraPositionComponent = null
 		cameraZoomComponent = null
 
-		const cameraEntityId = ecs.createEntity({
+		const cameraPayload = payloadCompiler.compile({
 			position: { x: 0, y: 0 },
 			zoom: { value: 1.0 },
 			cameraTag: {},
 		})
 
-		const cameraLocation = getEntityLocation(cameraEntityId)
+		const cameraEntityId = ecs.instantiate(cameraPayload)
+
+		const cameraLocation = ecs.getEntityLocation(cameraEntityId, _tmpLocation)
 		cameraChunkId = cameraLocation.chunkId
 		cameraIndexInChunk = cameraLocation.indexInChunk
-		cameraPositionComponent = getComponentData(cameraChunkId, position)
-		cameraZoomComponent = getComponentData(cameraChunkId, zoom)
+		cameraPositionComponent = ecs.getComponentData(cameraChunkId, position)
+		cameraZoomComponent = ecs.getComponentData(cameraChunkId, zoom)
 
 		const playerChunkIds = playerQuery.getChunks()
 		const playerChunkId = playerChunkIds[0]
-		const positionArrays = getComponentData(playerChunkId, position)
+		const positionArrays = ecs.getComponentData(playerChunkId, position)
 
 		camera.x = positionArrays.x[0]
 		camera.y = -positionArrays.y[0]
@@ -98,7 +102,7 @@ ecs.registerTask({
 		const playerChunkIds = playerQuery.getChunks()
 		//player guarantied to exist
 		const playerChunkId = playerChunkIds[0]
-		const positionArrays = getComponentData(playerChunkId, position)
+		const positionArrays = ecs.getComponentData(playerChunkId, position)
 
 		camera.x = positionArrays.x[0]
 		camera.y = -positionArrays.y[0]
@@ -141,3 +145,4 @@ const onZoom = ({ delta }) => {
 	const newZoom = camera.zoom * zoomFactor
 	camera.zoom = Math.max(zoomOutLimit, Math.min(zoomInLimit, newZoom))
 }
+

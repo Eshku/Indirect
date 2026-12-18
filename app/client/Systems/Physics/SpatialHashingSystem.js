@@ -1,16 +1,7 @@
 const { engine } = await import(`@client/Engine.js`)
+const ecs = await import('@core/ecs.js')
 
-const { ecs } = engine.getManagers()
 
-import {
-	getQuery,
-	getComponentData,
-	getEntities,
-	getChunkSize,
-	getMaskId,
-	createScratchBuffer,
-	getIndicesFromMask,
-} from '@core/systemAPI.js'
 
 const { SpatialHashGrid, SPATIAL_GRID_CONFIG } = await import(`@core/DataStructures/SpatialHashGrid.js`)
 
@@ -43,18 +34,18 @@ const collisionLayerId = collisionLayer
 const aabbId = aabb
 const lifecycleStateId = lifecycleState
 
-const playerQuery = getQuery({
+const playerQuery = ecs.getQuery({
 	with: [playerTag, position],
 })
 
 
-const collidablesQuery = getQuery({
+const collidablesQuery = ecs.getQuery({
 	with: [position, collisionLayer, aabb, lifecycleState],
 	any: [circleCollider, boxCollider, orientedBoxCollider],
 })
 
-let isActiveMaskId = getMaskId('isActive')
-let scratchBuffer = createScratchBuffer()
+let isActiveMaskId = ecs.getMaskId('isActive')
+let scratchBuffer = ecs.createScratchBuffer()
 
 let lastPlayerX = 0
 let lastPlayerY = 0
@@ -73,8 +64,8 @@ ecs.registerTask({
 		const playerChunkIds = playerQuery.getChunks()
 		for (let i = 0; i < playerChunkIds.length; i++) {
 			const chunkId = playerChunkIds[i]
-			if (getChunkSize(chunkId) > 0) {
-				const pos = getComponentData(chunkId, positionId)
+			if (ecs.getChunkSize(chunkId) > 0) {
+				const pos = ecs.getComponentData(chunkId, positionId)
 				lastPlayerX = pos.x[0]
 				lastPlayerY = pos.y[0]
 				break
@@ -91,17 +82,17 @@ ecs.registerTask({
 		const collidableChunkIds = collidablesQuery.getChunks()
 		for (let i = 0; i < collidableChunkIds.length; i++) {
 			const chunkId = collidableChunkIds[i]
-			const positions = getComponentData(chunkId, positionId)
-			const entities = getEntities(chunkId)
+			const positions = ecs.getComponentData(chunkId, positionId)
+			const entities = ecs.getEntities(chunkId)
 
-			const circleColliders = getComponentData(chunkId, circleColliderId)
-			const boxColliders = getComponentData(chunkId, boxColliderId)
-			const orientedBoxColliders = getComponentData(chunkId, orientedBoxColliderId)
-			const rotations = getComponentData(chunkId, rotationId)
+			const circleColliders = ecs.getComponentData(chunkId, circleColliderId)
+			const boxColliders = ecs.getComponentData(chunkId, boxColliderId)
+			const orientedBoxColliders = ecs.getComponentData(chunkId, orientedBoxColliderId)
+			const rotations = ecs.getComponentData(chunkId, rotationId)
 
-			const aabbs = getComponentData(chunkId, aabbId)
+			const aabbs = ecs.getComponentData(chunkId, aabbId)
 
-			const activeCount = getIndicesFromMask(isActiveMaskId, chunkId, scratchBuffer)
+			const activeCount = ecs.getIndicesFromMask(isActiveMaskId, chunkId, scratchBuffer)
 			for (let j = 0; j < activeCount; j++) {
 				const indexInChunk = scratchBuffer[j]
 
@@ -162,3 +153,4 @@ ecs.registerTask({
 		}
 	},
 })
+

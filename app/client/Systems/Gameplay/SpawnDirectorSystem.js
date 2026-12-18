@@ -1,29 +1,6 @@
 const { engine } = await import(`@client/Engine.js`)
-const { ecs, entityManager, gameManager, physicsManager, prefabManager } = engine.getManagers()
-
-import {
-	getQuery,
-	getComponentData,
-	getEntities,
-	getChunkSize,
-	getMaskId,
-	createScratchBuffer,
-	getIndicesFromMask,
-	isBitSet,
-	clearBit,
-	setBit,
-	enableComponentById,
-	disableComponentById,
-	isComponentEnabled,
-	enableComponent,
-	disableComponent,
-	markEntityDirty,
-	markEntitiesDirtyById,
-	markComponentDirty,
-	compile,
-	instantiate,
-	getEntityLocation,
-} from '@core/systemAPI.js'
+const ecs = await import('@core/ecs.js')
+const { entityManager, gameManager, physicsManager, prefabManager } = engine.getManagers()
 
 const {
 	spawnDirector,
@@ -48,6 +25,8 @@ const {
 
 // A fixed radius around the player considered the "safe zone". Enemies will spawn outside this radius.
 const SAFE_SPAWN_RADIUS = 2000
+
+const _tmpLocation = { archetypeId: 0, chunkId: 0, indexInChunk: 0 }
 
 // The maximum number of entities allowed in a potential spawn area.
 // A small threshold makes finding a spawn location more robust without creating dense clumps.
@@ -132,7 +111,7 @@ ecs.registerTask({
 		const directorChunkIds = directorQuery.getChunks()
 		for (let i = 0; i < directorChunkIds.length; i++) {
 			const chunkId = directorChunkIds[i]
-			const directorState = getComponentData(chunkId, spawnDirector)
+			const directorState = ecs.getComponentData(chunkId, spawnDirector)
 
 			const currentBudget = directorState.threatBudget[0]
 			let growthRate = directorState.threatGrowthRate[0]
@@ -196,7 +175,7 @@ function _findEmptySpawnLocation(outLocation) {
 	let playerY = 0
 	const playerChunkIds = playerQuery.getChunks()
 	const playerChunkId = playerChunkIds[0]
-	const playerPositions = getComponentData(playerChunkId, position)
+	const playerPositions = ecs.getComponentData(playerChunkId, position)
 	playerX = playerPositions.x[0]
 	playerY = playerPositions.y[0]
 
@@ -227,9 +206,9 @@ function _gatherPooledEnemiesByType() {
 		enemyInfo.pool.length = 0 // Clear the pool from the previous frame.
 		const pooledChunkIds = enemyInfo.pooledQuery.getChunks()
 		for (const chunkId of pooledChunkIds) {
-			const entities = getEntities(chunkId)
+			const entities = ecs.getEntities(chunkId)
 			// Use the mask to efficiently find all pooled entities of this type.
-			const pooledCount = getIndicesFromMask(isPooledMaskId, chunkId, spawnQueryResult.entityIndices) // Re-use a scratch buffer
+			const pooledCount = ecs.getIndicesFromMask(isPooledMaskId, chunkId, spawnQueryResult.entityIndices) // Re-use a scratch buffer
 			for (let j = 0; j < pooledCount; j++) {
 				const indexInChunk = spawnQueryResult.entityIndices[j]
 				enemyInfo.pool.push(entities[indexInChunk])
@@ -290,7 +269,7 @@ function _processSpawnQueue() {
 	// After processing, mark the chunks containing reused entities as dirty for reactive systems.
 	for (const chunkId of modifiedChunksForReactiveSystems) {
 		for (const typeId of resettableComponentIds) {
-			markComponentDirty(chunkId, typeId)
+			ecs.markComponentDirty(chunkId, typeId)
 		}
 	}
 }
@@ -318,11 +297,12 @@ function _createNewEnemiesInBatch(enemyInfo, requests, separation, phi) {
 
 	// Issue a single, highly efficient command to create `count` entities.
 	// The payload has a larger capacity, but we only use the first `count` slots.
-	instantiate(payload, count)
+		ecs.createEntity(payload, count)
 }
 
-function _resetReusedEnemy(entityId, enemyInfo, locationX, locationY, index, separation, phi) {
-	const location = getEntityLocation(entityId) // pooled entities are not destroyed.
+	function _resetReusedEnemy(entityId, enemyInfo, locationX, locationY, index, separation, phi) {
+	const location = ecs.getEntityLocation(entityId, _tmpLocation) // pooled entities are not destroyed.
+	if (!location) return
 
 	const { chunkId, indexInChunk } = location
 	modifiedComponentIdsForReset.clear()
@@ -333,7 +313,7 @@ function _resetReusedEnemy(entityId, enemyInfo, locationX, locationY, index, sep
 	if (enemyInfo.resetPayload) {
 		for (const item of enemyInfo.resetPayload.layout) {
 			const { typeId, componentName, propKey } = item
-			const targetArray = getComponentData(chunkId, typeId)[propKey]
+			const targetArray = ecs.getComponentData(chunkId, typeId)[propKey]
 			const sourceValue = enemyInfo.resetPayload.buffers[componentName][propKey][0]
 			targetArray[indexInChunk] = sourceValue
 			modifiedComponentIds.add(typeId)
@@ -342,7 +322,7 @@ function _resetReusedEnemy(entityId, enemyInfo, locationX, locationY, index, sep
 
 	// --- 2. Handle special cases and dynamically calculated data ---
 	// Position: Calculate a new position within the spawn cluster.
-	const positions = getComponentData(chunkId, position)
+	const positions = ecs.getComponentData(chunkId, position)
 	const radius = Math.sqrt(index + 0.5) * separation
 	const angle = 2 * Math.PI * index * phi
 	positions.x[indexInChunk] = locationX + radius * Math.cos(angle)
@@ -350,28 +330,28 @@ function _resetReusedEnemy(entityId, enemyInfo, locationX, locationY, index, sep
 	modifiedComponentIds.add(position)
 
 	// ThreatCost: Set the cost for this specific enemy instance.
-	const costs = getComponentData(chunkId, threatCost)
+	const costs = ecs.getComponentData(chunkId, threatCost)
 	costs.value[indexInChunk] = enemyInfo.cost
 	modifiedComponentIds.add(threatCost)
 
 	// AI Parameters: Provide a new random seed for varied behavior.
-	const aiParams = getComponentData(chunkId, aiParameters)
+	const aiParams = ecs.getComponentData(chunkId, aiParameters)
 	aiParams.randomSeed[indexInChunk] = Math.random()
 	modifiedComponentIds.add(aiParameters)
 
 	// --- 3. Handle enable/disable state for components ---
 	// If the entity has a hitFlash component, ensure it's disabled upon reuse.
-	const hitFlashes = getComponentData(chunkId, hitFlash) // May be undefined
-	if (hitFlashes && isComponentEnabled(chunkId, indexInChunk, hitFlash)) {
-		disableComponent(chunkId, indexInChunk, hitFlash)
+	const hitFlashes = ecs.getComponentData(chunkId, hitFlash) // May be undefined
+	if (hitFlashes && ecs.isComponentEnabled(chunkId, indexInChunk, hitFlash)) {
+		ecs.disableComponent(chunkId, indexInChunk, hitFlash)
 	}
 
 	// --- 4. Update lifecycle state masks for queries ---
-	clearBit(isPooledMaskId, chunkId, indexInChunk)
-	setBit(isSpawningMaskId, chunkId, indexInChunk)
+	ecs.clearBit(isPooledMaskId, chunkId, indexInChunk)
+	ecs.setBit(isSpawningMaskId, chunkId, indexInChunk)
 
 	// --- 5. Mark all modified components as dirty for same-frame reactivity ---
-	markEntitiesDirtyById(entityId, Array.from(modifiedComponentIds))
+	ecs.markEntitiesDirtyById(entityId, Array.from(modifiedComponentIds))
 	modifiedChunksForReactiveSystems.add(chunkId)
 }
 
@@ -426,12 +406,12 @@ function _initPropertiesAndQueries() {
 	waveChoiceResult = { chosenEnemies: [], spentBudget: 0 }
 	affordableEnemiesCache = []
 
-	directorQuery = getQuery({ with: [spawnDirector] })
-	playerQuery = getQuery({ with: [playerTag, position] })
+	directorQuery = ecs.getQuery({ with: [spawnDirector] })
+	playerQuery = ecs.getQuery({ with: [playerTag, position] })
 	playerId = playerQuery.getSingleEntity()
 
-	isSpawningMaskId = getMaskId('isSpawning')
-	isPooledMaskId = getMaskId('isPooled')
+	isSpawningMaskId = ecs.getMaskId('isSpawning')
+	isPooledMaskId = ecs.getMaskId('isPooled')
 }
 
 function _defineResettableComponents() {
@@ -474,7 +454,7 @@ function _initSpawnableEnemies() {
 
 function _compilePayloadsForEnemy(enemy) {
 	// Create a dedicated query and pool for each enemy type.
-	enemy.pooledQuery = getQuery({
+	enemy.pooledQuery = ecs.getQuery({
 		with: [enemy.tagId, lifecycleState],
 	})
 	enemy.pool = []
@@ -484,7 +464,7 @@ function _compilePayloadsForEnemy(enemy) {
 		enemy.prefabName,
 		payloadResettableComponentIds,
 	)
-	enemy.resetPayload = compile(resetPayloadSource, {
+	enemy.resetPayload = ecs.compile(resetPayloadSource, {
 		count: 1,
 		overrides: {
 			lifecycleState: {
@@ -501,7 +481,7 @@ function _compilePayloadsForEnemy(enemy) {
 
 	// Pre-compile a max-capacity payload for creating NEW enemies.
 	if (enemy.tagId) {
-		enemy.creationPayload = compile(enemy.prefabName, {
+		enemy.creationPayload = ecs.compile(enemy.prefabName, {
 			count: maxSpawnsPerFrame,
 			overrides: {
 				position: {},
@@ -554,3 +534,4 @@ function _initBatchingStructures() {
 	modifiedChunksForReactiveSystems = new Set()
 	modifiedComponentIdsForReset = new Set()
 }
+

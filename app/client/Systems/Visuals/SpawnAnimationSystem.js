@@ -1,17 +1,5 @@
-const { engine } = await import(`@client/Engine.js`)
-const { ecs } = engine.getManagers()
+const ecs = await import('@core/ecs.js')
 
-import {
-	getQuery,
-	getComponentData,
-	getMaskId,
-	createScratchBuffer,
-	getIndicesFromMask,
-	clearBit,
-	setBit,
-	markEntityDirty,
-	markComponentDirty,
-} from '@core/systemAPI.js'
 
 const { lifecycleState, scale, tint } = ecs.getComponentIDs()
 const { Easing } = await import(`@core/utils/easing.js`)
@@ -24,13 +12,13 @@ const LIFECYCLE = ecs.getConstantsForProperty(lifecycleState, 'state')
  *
  */
 
-const query = getQuery({
+const query = ecs.getQuery({
 	with: [lifecycleState, scale, tint],
 })
 
-let isSpawningMaskId = getMaskId('isSpawning')
-let isActiveMaskId = getMaskId('isActive')
-let scratchBuffer = createScratchBuffer()
+let isSpawningMaskId = ecs.getMaskId('isSpawning')
+let isActiveMaskId = ecs.getMaskId('isActive')
+let scratchBuffer = ecs.createScratchBuffer()
 
 ecs.registerTask({
 	name: 'SpawnAnim',
@@ -42,15 +30,15 @@ ecs.registerTask({
 		const chunkIds = query.getChunks()
 		for (let i = 0; i < chunkIds.length; i++) {
 			const chunkId = chunkIds[i]
-			const states = getComponentData(chunkId, lifecycleState)
-			const scales = getComponentData(chunkId, scale)
-			const tints = getComponentData(chunkId, tint)
+			const states = ecs.getComponentData(chunkId, lifecycleState)
+			const scales = ecs.getComponentData(chunkId, scale)
+			const tints = ecs.getComponentData(chunkId, tint)
 			let wasScaleChunkModified = false
 			let wasStateChunkModified = false
 			let wasTintChunkModified = false
 
 			// Get indices of entities in the SPAWNING state for this chunk.
-			const spawningCount = getIndicesFromMask(isSpawningMaskId, chunkId, scratchBuffer)
+			const spawningCount = ecs.getIndicesFromMask(isSpawningMaskId, chunkId, scratchBuffer)
 
 			for (let j = 0; j < spawningCount; j++) {
 				const indexInChunk = scratchBuffer[j]
@@ -67,40 +55,41 @@ ecs.registerTask({
 				const newScale = 0.01 + scaleProgress * 0.99 // Map 0-1 to 0.01-1.0, allowing overshoot
 				scales.x[indexInChunk] = newScale
 				scales.y[indexInChunk] = newScale
-				markEntityDirty(chunkId, indexInChunk, scale)
+				ecs.markEntityDirty(chunkId, indexInChunk, scale)
 				wasScaleChunkModified = true
 
 				// --- Alpha Animation (simple fade-in) ---
 				const alphaProgress = Easing.easeOutQuad(progress) // A standard smooth fade-in.
 				tints.a[indexInChunk] = alphaProgress
-				markEntityDirty(chunkId, indexInChunk, tint)
+				ecs.markEntityDirty(chunkId, indexInChunk, tint)
 				wasTintChunkModified = true
 
 				if (newTime <= 0) {
 					// Transition from SPAWNING to ACTIVE
-					clearBit(isSpawningMaskId, chunkId, indexInChunk)
-					setBit(isActiveMaskId, chunkId, indexInChunk)
+					ecs.clearBit(isSpawningMaskId, chunkId, indexInChunk)
+					ecs.setBit(isActiveMaskId, chunkId, indexInChunk)
 					states.state[indexInChunk] = LIFECYCLE.ACTIVE
 					// Ensure final scale is exactly 1.0
 					scales.x[indexInChunk] = 1.0
 					scales.y[indexInChunk] = 1.0
 					tints.a[indexInChunk] = 1.0
-					markEntityDirty(chunkId, indexInChunk, lifecycleState)
+					ecs.markEntityDirty(chunkId, indexInChunk, lifecycleState)
 					wasStateChunkModified = true
 				}
 			}
 			//!...
 			if (wasScaleChunkModified) {
-				markComponentDirty(chunkId, scale)
+				ecs.markComponentDirty(chunkId, scale)
 			}
 
 			if (wasStateChunkModified) {
-				markComponentDirty(chunkId, lifecycleState)
+				ecs.markComponentDirty(chunkId, lifecycleState)
 			}
 
 			if (wasTintChunkModified) {
-				markComponentDirty(chunkId, tint)
+				ecs.markComponentDirty(chunkId, tint)
 			}
 		}
 	},
 })
+

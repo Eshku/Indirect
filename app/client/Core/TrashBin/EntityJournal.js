@@ -1,6 +1,8 @@
 import { MASK_PARTS } from '../EntityManager/EntityManager.js'
 
-// Cancelled.
+// CANCELLED / TRASHBINNED — This file is no longer used by the engine.
+// It was superseded by CommandBufferExecutor + PlaceholderMap for structural change tracking.
+// Do not import or use this module; it is retained only for historical reference.
 
 /**
  * The maximum number of events the journal can hold before the circular buffer

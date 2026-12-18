@@ -1,5 +1,6 @@
 import { engine } from '@client/Engine.js'
-const { ecs } = engine.getManagers()
+const ecs = await import('@core/ecs.js')
+
 import { eventManager } from '@managers/EventManager/EventManager.js'
 
 /**

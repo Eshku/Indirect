@@ -1,14 +1,6 @@
 const { engine } = await import(`@client/Engine.js`)
-const { ecs, assetManager } = engine.getManagers()
-
-import {
-	getQuery,
-	getDirty,
-	getComponentData,
-	createScratchBuffer,
-	markEntityDirty,
-	markComponentDirty,
-} from '@core/systemAPI.js'
+const ecs = await import('@core/ecs.js')
+const { assetManager } = engine.getManagers()
 
 const { stringInterningTable } = await import(`@indirect/StringInterningTable.js`)
 
@@ -23,14 +15,14 @@ const UNINITIALIZED_REF = 0
  * It does not add the sprite to the scene.
  */
 
-let initializationQuery = getQuery({
+let initializationQuery = ecs.getQuery({
 	with: [spriteDescriptor, viewable],
 	// React when `spriteDescriptor` is marked dirty. This happens automatically
 	// on entity creation because it's a trackable component.
 	modified: [spriteDescriptor],
 })
 let stringStorage = stringInterningTable.storage
-let scratchBuffer = createScratchBuffer()
+let scratchBuffer = ecs.createScratchBuffer()
 
 ecs.registerTask({
 	name: 'SpriteFactory',
@@ -45,10 +37,10 @@ ecs.registerTask({
 		for (let i = 0; i < changedChunkIds.length; i++) {
 			const chunkId = changedChunkIds[i]
 			// Narrow-phase: Get the specific indices of entities whose `spriteDescriptor` was marked dirty.
-			const dirtyCount = getDirty(chunkId, spriteDescriptor, scratchBuffer)
+			const dirtyCount = ecs.getDirty(chunkId, spriteDescriptor, scratchBuffer)
 
-			const descriptorArrays = getComponentData(chunkId, spriteDescriptor)
-			const viewableArrays = getComponentData(chunkId, viewable)
+			const descriptorArrays = ecs.getComponentData(chunkId, spriteDescriptor)
+			const viewableArrays = ecs.getComponentData(chunkId, viewable)
 
 			let wasChunkModified = false
 
@@ -74,15 +66,16 @@ ecs.registerTask({
 					// Mark this specific entity's `viewable` component as dirty again.
 					// This is crucial for downstream systems like LayerFactorySystem to react
 					// to the fact that a sprite has just been assigned.
-					markEntityDirty(chunkId, indexInChunk, viewable)
+					ecs.markEntityDirty(chunkId, indexInChunk, viewable)
 					wasChunkModified = true
 				}
 			}
 			// If we modified any `viewable` components in this chunk, we must perform a
 			// broad-phase mark so that other reactive systems see the change.
 			if (wasChunkModified) {
-				markComponentDirty(chunkId, viewable)
+				ecs.markComponentDirty(chunkId, viewable)
 			}
 		}
 	},
 })
+

@@ -139,6 +139,9 @@ export class EntityManager {
 		this.workerManager = ecs.workerManager
 		this.entityMaskManager = ecs.entityMaskManager
 
+		const { payloadCompiler } = await import('../SystemManager/PayloadCompiler.js')
+		this.payloadCompiler = payloadCompiler
+
 		// --- Reusable buffers for immediate-mode operations ---
 		this.immediateBuffer = new RawCommandBuffer()
 		this.immediateReader = new CommandBufferReader()
@@ -339,8 +342,9 @@ export class EntityManager {
 	 * This is the internal "fast path" for immediate-mode single entity creation.
 	 * @param {object} payload - The compiled payload object from `PayloadCompiler`.
 	 * @param {number} version current game version.
+	 * @returns {bigint} The created entity ID.
 	 */
-	createEntityFromSoaPayload(payload, version, isSilent = false) {
+	createEntityFromSoaPayload(payload, version) {
 		const { archetypeId, buffers } = payload
 
 		const entityId = this._createEntityId()
@@ -351,12 +355,10 @@ export class EntityManager {
 		entityStore.entityPackedLocations[entityIndex] = (archetypeId << 16) | chunkId
 		entityStore.entityIndicesInChunk[entityIndex] = indexInChunk
 
-		if (!isSilent) {
-			// --- Log structural change for `added:` queries ---
-			const archetypeMaskOffset = archetypeId * MASK_PARTS
-			const addedMask = entityStore.archetypeMasks.subarray(archetypeMaskOffset, archetypeMaskOffset + MASK_PARTS)
-			this._logStructuralChange(chunkId, addedMask, null, version)
-		}
+		// --- Log structural change for `added:` queries ---
+		const archetypeMaskOffset = archetypeId * MASK_PARTS
+		const addedMask = entityStore.archetypeMasks.subarray(archetypeMaskOffset, archetypeMaskOffset + MASK_PARTS)
+		this._logStructuralChange(chunkId, addedMask, null, version)
 
 		// --- Write component data from the live payload's buffers ---
 		const componentCount = this.getComponentTypeIDsForArchetype(archetypeId, this.componentTypesScratch)
@@ -383,13 +385,286 @@ export class EntityManager {
 					}
 				}
 			}
-			if (!isSilent) {
-				this.markComponentDirty(chunkId, typeId, version)
-				this.markEntityDirty(chunkId, indexInChunk, typeId, version)
+			this.markComponentDirty(chunkId, typeId, version)
+			this.markEntityDirty(chunkId, indexInChunk, typeId, version)
+		}
+
+		return entityId
+	}
+
+	/**
+	 * Creates a single entity from a pre-compiled "live" SoA payload, silently.
+	 * Skips dirty tracking and state mask updates.
+	 * @param {object} payload - The compiled payload object from `PayloadCompiler`.
+	 * @param {number} version current game version.
+	 * @returns {bigint} The created entity ID.
+	 */
+	createEntityFromSoaPayloadSilent(payload, version) {
+		const { archetypeId, buffers } = payload
+
+		const entityId = this._createEntityId()
+		const chunkId = this._findOrCreateChunkId(archetypeId)
+		const indexInChunk = this._addEntityToChunk(chunkId, entityId)
+
+		const entityIndex = Number(entityId & 0xffffffffn)
+		entityStore.entityPackedLocations[entityIndex] = (archetypeId << 16) | chunkId
+		entityStore.entityIndicesInChunk[entityIndex] = indexInChunk
+
+		// --- Write component data from the live payload's buffers ---
+		const componentCount = this.getComponentTypeIDsForArchetype(archetypeId, this.componentTypesScratch)
+		for (let i = 0; i < componentCount; i++) {
+			const typeId = this.componentTypesScratch[i]
+			const componentName = Schema.componentNames[typeId]
+			const sourceBuffers = buffers[componentName]
+			const destArrays = entityStore.chunkComponentData[chunkId][typeId]
+			const info = Schema.componentInfo[typeId]
+
+			for (const propKey of info.propOrder) {
+				const value = sourceBuffers[propKey][0]
+				destArrays[propKey][indexInChunk] = value
 			}
 		}
 
 		return entityId
+	}
+	/**
+	 * Creates N entities from a pre-compiled SoA payload immediately (true bulk, not deferred).
+	 * Allocates space for all N entities in one call (_allocateSpaceForNEntities), then bulk-copies
+	 * component data via TypedArray block copies. Returns the first real entity ID.
+	 * @param {object} payload The compiled SoA payload from PayloadCompiler.
+	 * @param {number} count The number of entities to create.
+	 * @param {number} version The immediate version to timestamp with.
+	 * @returns {bigint} The first created entity ID.
+	 */
+	createEntitiesFromSoaPayload(payload, count, version) {
+		if (count <= 0) return null
+		if (count > payload.capacity) {
+			throw new Error(`EntityManager.createEntitiesFromSoaPayload: Payload count ${count} exceeds compiled capacity ${payload.capacity}.`)
+		}
+
+		const { archetypeId, buffers } = payload
+
+		// 1. Allocate space for all N entities in one call.
+		const blockCount = this._allocateSpaceForNEntities(archetypeId, count)
+		if (blockCount === 0) return null
+
+		// 2. Get component type IDs for the archetype.
+		const componentCount = this.getComponentTypeIDsForArchetype(archetypeId, this.componentTypesScratch)
+		const componentTypeIDs = this.componentTypesScratch.subarray(0, componentCount)
+
+		// 3. Track which chunk gets the first entity ID (for return value).
+		let firstEntityId = null
+		let entitiesCreated = 0
+
+		for (let b = 0; b < blockCount; b++) {
+			const chunkId = this._allocatedBlockChunkIds[b]
+			const startEntityIndexInChunk = this._allocatedBlockStartIndices[b]
+			const batchSize = this._allocatedBlockCounts[b]
+
+			const addedMaskOffset = archetypeId * MASK_PARTS
+			const addedMask = entityStore.archetypeMasks.subarray(addedMaskOffset, addedMaskOffset + MASK_PARTS)
+			this._logStructuralChange(chunkId, addedMask, null, version)
+
+			// Create entity IDs for this block.
+			for (let j = 0; j < batchSize; j++) {
+				const entityId = this._createEntityId()
+				const indexInChunk = startEntityIndexInChunk + j
+
+				entityStore.chunkComponentData[chunkId].entities[indexInChunk] = entityId
+				const entityArrayIndex = Number(entityId & 0xffffffffn)
+				entityStore.entityPackedLocations[entityArrayIndex] = (archetypeId << 16) | chunkId
+				entityStore.entityIndicesInChunk[entityArrayIndex] = indexInChunk
+
+				if (firstEntityId === null) firstEntityId = entityId
+
+				const trackableIds = entityStore.archetypeTrackableComponentIds[archetypeId]
+				for (let t = 0; t < trackableIds.length; t++) {
+					const typeId = trackableIds[t]
+					this.markEntityDirty(chunkId, indexInChunk, typeId, version)
+				}
+			}
+
+			// Bulk copy component data for this block.
+			let viewIndex = 0
+			for (const typeId of componentTypeIDs) {
+				const destSoaArrays = entityStore.chunkComponentData[chunkId][typeId]
+				const compName = Schema.componentNames[typeId]
+				const compBuffers = buffers[compName]
+				if (!compBuffers) continue
+
+				const info = Schema.componentInfo[typeId]
+				for (const propKey of info.propOrder) {
+					const destArray = destSoaArrays[propKey]
+					const sourceView = compBuffers[propKey]
+					if (!destArray || !sourceView) {
+						viewIndex++
+						continue
+					}
+					this._copyTypedArrayBlock(destArray, startEntityIndexInChunk, sourceView, entitiesCreated, batchSize)
+					viewIndex++
+
+					this.markComponentDirty(chunkId, typeId, version)
+				}
+			}
+
+			entitiesCreated += batchSize
+		}
+
+		return firstEntityId
+	}
+
+	/**
+	 * Creates N entities from a pre-compiled SoA payload immediately, silently (true bulk, not deferred).
+	 * Skips dirty tracking and state mask updates.
+	 * @param {object} payload The compiled SoA payload from PayloadCompiler.
+	 * @param {number} count The number of entities to create.
+	 * @param {number} version The immediate version to timestamp with.
+	 * @returns {bigint} The first created entity ID.
+	 */
+	createEntitiesFromSoaPayloadSilent(payload, count, version) {
+		if (count <= 0) return null
+		if (count > payload.capacity) {
+			throw new Error(`EntityManager.createEntitiesFromSoaPayloadSilent: Payload count ${count} exceeds compiled capacity ${payload.capacity}.`)
+		}
+
+		const { archetypeId, buffers } = payload
+
+		// 1. Allocate space for all N entities in one call.
+		const blockCount = this._allocateSpaceForNEntities(archetypeId, count)
+		if (blockCount === 0) return null
+
+		// 2. Get component type IDs for the archetype.
+		const componentCount = this.getComponentTypeIDsForArchetype(archetypeId, this.componentTypesScratch)
+		const componentTypeIDs = this.componentTypesScratch.subarray(0, componentCount)
+
+		// 3. Track which chunk gets the first entity ID (for return value).
+		let firstEntityId = null
+		let entitiesCreated = 0
+
+		for (let b = 0; b < blockCount; b++) {
+			const chunkId = this._allocatedBlockChunkIds[b]
+			const startEntityIndexInChunk = this._allocatedBlockStartIndices[b]
+			const batchSize = this._allocatedBlockCounts[b]
+
+			// Create entity IDs for this block.
+			for (let j = 0; j < batchSize; j++) {
+				const entityId = this._createEntityId()
+				const indexInChunk = startEntityIndexInChunk + j
+
+				entityStore.chunkComponentData[chunkId].entities[indexInChunk] = entityId
+				const entityArrayIndex = Number(entityId & 0xffffffffn)
+				entityStore.entityPackedLocations[entityArrayIndex] = (archetypeId << 16) | chunkId
+				entityStore.entityIndicesInChunk[entityArrayIndex] = indexInChunk
+
+				if (firstEntityId === null) firstEntityId = entityId
+			}
+
+			// Bulk copy component data for this block.
+			let viewIndex = 0
+			for (const typeId of componentTypeIDs) {
+				const destSoaArrays = entityStore.chunkComponentData[chunkId][typeId]
+				const compName = Schema.componentNames[typeId]
+				const compBuffers = buffers[compName]
+				if (!compBuffers) continue
+
+				const info = Schema.componentInfo[typeId]
+				for (const propKey of info.propOrder) {
+					const destArray = destSoaArrays[propKey]
+					const sourceView = compBuffers[propKey]
+					if (!destArray || !sourceView) {
+						viewIndex++
+						continue
+					}
+					this._copyTypedArrayBlock(destArray, startEntityIndexInChunk, sourceView, entitiesCreated, batchSize)
+					viewIndex++
+				}
+			}
+
+			entitiesCreated += batchSize
+		}
+
+		return firstEntityId
+	}
+
+	/**
+	 * Creates one entity immediately from a source: a pre-compiled SoA payload, a prefab name (string),
+	 * or a component data object. Compiles the source if needed, then creates the entity synchronously.
+	 * @param {string|object} source - A prefab name, component data object, or pre-compiled SoA payload.
+	 * @param {number} version The immediate version to timestamp with.
+	 * @param {object} [overrides={}] Overrides applied when source is a prefab name or component object.
+	 * @returns {bigint} The created entity ID.
+	 */
+	createEntityFromSource(source, version, overrides = {}) {
+		let payload
+		if (source && source.archetypeId && source.buffers) {
+			payload = source // Already a compiled SoA payload
+		} else {
+			payload = this.payloadCompiler.compile(source, { overrides })
+		}
+
+		payload.count = 1
+		return this.createEntityFromSoaPayload(payload, version)
+	}
+
+	/**
+	 * Creates one entity immediately from a source, silently (no dirty tracking, no state mask updates).
+	 * @param {string|object} source - A prefab name, component data object, or pre-compiled SoA payload.
+	 * @param {number} version The immediate version to timestamp with.
+	 * @param {object} [overrides={}] Overrides applied when source is a prefab name or component object.
+	 * @returns {bigint} The created entity ID.
+	 */
+	createEntityFromSourceSilent(source, version, overrides = {}) {
+		let payload
+		if (source && source.archetypeId && source.buffers) {
+			payload = source // Already a compiled SoA payload
+		} else {
+			payload = this.payloadCompiler.compile(source, { overrides })
+		}
+
+		payload.count = 1
+		return this.createEntityFromSoaPayloadSilent(payload, version)
+	}
+
+	/**
+	 * Creates N entities immediately from a source: a pre-compiled SoA payload, a prefab name (string),
+	 * or a component data object. Compiles the source if needed, then creates all entities synchronously
+	 * in one bulk allocation (_allocateSpaceForNEntities) + bulk data copy.
+	 * @param {string|object} source - A prefab name, component data object, or pre-compiled SoA payload.
+	 * @param {number} count The number of entities to create.
+	 * @param {number} version The immediate version to timestamp with.
+	 * @param {object} [overrides={}] Overrides applied when source is a prefab name or component object.
+	 * @returns {bigint} The first created entity ID.
+	 */
+	createEntitiesFromSource(source, count, version, overrides = {}) {
+		if (count <= 0) return null
+		let payload
+		if (source && source.archetypeId && source.buffers) {
+			payload = source // Already a compiled SoA payload
+		} else {
+			payload = this.payloadCompiler.compile(source, { overrides, count })
+		}
+
+		return this.createEntitiesFromSoaPayload(payload, count, version)
+	}
+
+	/**
+	 * Creates N entities immediately from a source, silently (no dirty tracking, no state mask updates).
+	 * @param {string|object} source - A prefab name, component data object, or pre-compiled SoA payload.
+	 * @param {number} count The number of entities to create.
+	 * @param {number} version The immediate version to timestamp with.
+	 * @param {object} [overrides={}] Overrides applied when source is a prefab name or component object.
+	 * @returns {bigint} The first created entity ID.
+	 */
+	createEntitiesFromSourceSilent(source, count, version, overrides = {}) {
+		if (count <= 0) return null
+		let payload
+		if (source && source.archetypeId && source.buffers) {
+			payload = source // Already a compiled SoA payload
+		} else {
+			payload = this.payloadCompiler.compile(source, { overrides, count })
+		}
+
+		return this.createEntitiesFromSoaPayloadSilent(payload, count, version)
 	}
 	/**
 	 * Adds a component to an entity immediately. This is a slow, immediate-mode
@@ -426,18 +701,14 @@ export class EntityManager {
 		}
 
 		// Use the pre-allocated temporary mask to avoid allocations.
-		const sourceMaskOffset = sourceArchetypeId * MASK_PARTS
-		for (let i = 0; i < MASK_PARTS; i++) {
-			this.tempArchetypeMask[i] = entityStore.archetypeMasks[sourceMaskOffset + i]
-		}
+		this._copyArchetypeMaskToTemp(sourceArchetypeId)
 		const targetArchetypeMask = this.tempArchetypeMask
 
 		if (componentTypeId >= MAX_COMPONENTS) {
 			throw new Error(`Component type ID ${componentTypeId} exceeds MAX_COMPONENTS (${MAX_COMPONENTS}).`)
 		}
 		const partIndex = Math.floor(componentTypeId / 64)
-		const bitInPart = componentTypeId % 64
-		targetArchetypeMask[partIndex] |= 1n << BigInt(bitInPart)
+		targetArchetypeMask[partIndex] |= Schema.componentBitFlags[componentTypeId]
 		const targetArchetypeId = this.getArchetypeByMask(targetArchetypeMask)
 
 		// The move operation itself no longer handles data assignment.
@@ -503,10 +774,7 @@ export class EntityManager {
 		if (!this.archetypeHasComponent(sourceArchetypeId, componentTypeId)) return false
 
 		// Use the pre-allocated temporary mask to avoid allocations.
-		const sourceMaskOffset = sourceArchetypeId * MASK_PARTS
-		for (let i = 0; i < MASK_PARTS; i++) {
-			this.tempArchetypeMask[i] = entityStore.archetypeMasks[sourceMaskOffset + i]
-		}
+		this._copyArchetypeMaskToTemp(sourceArchetypeId)
 		const targetArchetypeMask = this.tempArchetypeMask
 
 		if (componentTypeId >= MAX_COMPONENTS) {
@@ -514,8 +782,7 @@ export class EntityManager {
 			return false
 		}
 		const partIndex = Math.floor(componentTypeId / 64)
-		const bitInPart = componentTypeId % 64
-		targetArchetypeMask[partIndex] &= ~(1n << BigInt(bitInPart))
+		targetArchetypeMask[partIndex] &= ~Schema.componentBitFlags[componentTypeId]
 		const targetArchetypeId = this.getArchetypeByMask(targetArchetypeMask)
 
 		// The move method now returns the new location object or null.
@@ -614,6 +881,7 @@ export class EntityManager {
 	/**
 	 * Destroys a batch of entities efficiently.
 	 * @param {bigint[]} entityIds The array of entity IDs to destroy.
+	 * @param {number} entityCount The number of entity IDs to destroy.
 	 */
 	destroyEntitiesInBatch(entityIds, entityCount) {
 		// 1. Populate sortable scratch arrays from the input entityIds
@@ -837,7 +1105,6 @@ export class EntityManager {
 	isEntityActive(entityID) {
 		if (!entityID || typeof entityID !== 'bigint') return false
 		if (entityID >> 63n === 1n) return false
-		if (typeof entityID !== 'bigint') return false
 		const index = Number(entityID & 0xffffffffn)
 		return entityStore.entityVersion[index] === entityID
 	}
@@ -872,7 +1139,11 @@ export class EntityManager {
 	getArchetypeByMask(archetypeMask, sortedTypeIDs) {
 		// Generate a string key from the BigUint64Array mask for use in the Map.
 		// This is faster than JSON.stringify and guaranteed to be unique.
-		const key = `${archetypeMask[0]}-${archetypeMask[1]}-${archetypeMask[2]}-${archetypeMask[3]}`
+		// Built dynamically from MASK_PARTS so it stays correct if the mask width changes.
+		let key = String(archetypeMask[0])
+		for (let i = 1; i < MASK_PARTS; i++) {
+			key += '-' + String(archetypeMask[i])
+		}
 
 		// 1. Look up the mask in the shared hash map.
 		const existingId = entityStore.archetypeLookup.get(key)
@@ -982,8 +1253,7 @@ export class EntityManager {
 		// We iterate up to the max number of components this mask can represent
 		for (let i = 0; i < MAX_COMPONENTS; i++) {
 			const partIndex = Math.floor(i / 64)
-			const bitInPart = i % 64
-			if ((mask[partIndex] & (1n << BigInt(bitInPart))) !== 0n) {
+			if ((mask[partIndex] & Schema.componentBitFlags[i]) !== 0n) {
 				if (outArray) {
 					outArray[count++] = i
 				}
@@ -1009,8 +1279,55 @@ export class EntityManager {
 			}
 
 			const partIndex = Math.floor(typeID / 64)
-			const bitInPart = typeID % 64
-			outMask[partIndex] |= 1n << BigInt(bitInPart)
+			outMask[partIndex] |= Schema.componentBitFlags[typeID]
+		}
+	}
+
+	/**
+	 * Copies an archetype's mask into the shared tempArchetypeMask scratch buffer.
+	 * Allocation-free, no branching. Used by addComponent / removeComponent.
+	 * @param {number} archetypeId The archetype whose mask to copy.
+	 * @private
+	 */
+	_copyArchetypeMaskToTemp(archetypeId) {
+		const offset = archetypeId * MASK_PARTS
+		for (let i = 0; i < MASK_PARTS; i++) {
+			this.tempArchetypeMask[i] = entityStore.archetypeMasks[offset + i]
+		}
+	}
+
+	/**
+	 * Computes the common mask (source & target) into tempArchetypeMask.
+	 * Allocation-free, no branching. Used by move operations.
+	 * @param {number} sourceId Source archetype ID.
+	 * @param {number} targetId Target archetype ID.
+	 * @private
+	 */
+	_computeCommonMask(sourceId, targetId) {
+		const sourceOffset = sourceId * MASK_PARTS
+		const targetOffset = targetId * MASK_PARTS
+		for (let i = 0; i < MASK_PARTS; i++) {
+			this.tempArchetypeMask[i] = entityStore.archetypeMasks[sourceOffset + i] & entityStore.archetypeMasks[targetOffset + i]
+		}
+	}
+
+	/**
+	 * Computes added (target & ~source) into addedOut and removed (source & ~target) into removedOut.
+	 * Allocation-free, no branching. Used by move operations.
+	 * @param {number} sourceId Source archetype ID.
+	 * @param {number} targetId Target archetype ID.
+	 * @param {BigUint64Array} addedOut Output buffer for added mask.
+	 * @param {BigUint64Array} removedOut Output buffer for removed mask.
+	 * @private
+	 */
+	_computeAddedRemovedMasks(sourceId, targetId, addedOut, removedOut) {
+		const sourceOffset = sourceId * MASK_PARTS
+		const targetOffset = targetId * MASK_PARTS
+		for (let i = 0; i < MASK_PARTS; i++) {
+			const sourcePart = entityStore.archetypeMasks[sourceOffset + i]
+			const targetPart = entityStore.archetypeMasks[targetOffset + i]
+			addedOut[i] = targetPart & ~sourcePart
+			removedOut[i] = sourcePart & ~targetPart
 		}
 	}
 
@@ -1099,22 +1416,19 @@ export class EntityManager {
 		return outArray
 	}
 
-	getEntityLocation(entityId) {
+	getEntityLocation(entityId, out) {
 		const index = Number(entityId & 0xffffffffn)
 		const packed1 = entityStore.entityPackedLocations[index]
 
 		// Using chunkId as the sentinel. 0 is NULL_CHUNK_ID.
 		if ((packed1 & 0xffff) === 0) {
-			//console.warn(`[EntityManager] getEntityLocation: No location found for entity ${entityId} (index: ${index})`)
 			return undefined
 		}
 
-		//! alloc object, method should not be used for systems or entity command buffer
-		return {
-			archetypeId: packed1 >> 16,
-			chunkId: packed1 & 0xffff,
-			indexInChunk: entityStore.entityIndicesInChunk[index],
-		}
+		out.archetypeId = packed1 >> 16
+		out.chunkId = packed1 & 0xffff
+		out.indexInChunk = entityStore.entityIndicesInChunk[index]
+		return out
 	}
 
 	/**
@@ -1605,13 +1919,8 @@ export class EntityManager {
 		const newChunkId = this._findOrCreateChunkId(targetArchetypeId)
 		const newIndexInChunk = this._addEntityToChunk(newChunkId, entityId)
 		// 2. Copy common component data using masks
-		const sourceMaskOffset = sourceArchetypeId * MASK_PARTS
-		const targetMaskOffset = targetArchetypeId * MASK_PARTS
+		this._computeCommonMask(sourceArchetypeId, targetArchetypeId)
 		const commonMask = this.tempArchetypeMask // Reuse a scratch buffer
-		for (let i = 0; i < MASK_PARTS; i++) {
-			commonMask[i] =
-				entityStore.archetypeMasks[sourceMaskOffset + i] & entityStore.archetypeMasks[targetMaskOffset + i]
-		}
 
 		for (let i = 0; i < MASK_PARTS; i++) {
 			const commonMaskPart = commonMask[i]
@@ -1627,7 +1936,7 @@ export class EntityManager {
 		const sourceTrackableIds = entityStore.archetypeTrackableComponentIds[sourceArchetypeId]
 		for (const typeId of sourceTrackableIds) {
 			const partIndex = Math.floor(typeId / 64)
-			if ((commonMask[partIndex] & (1n << BigInt(typeId % 64))) !== 0n) {
+			if ((commonMask[partIndex] & Schema.componentBitFlags[typeId]) !== 0n) {
 				this._copyReactivityData(oldChunkId, typeId, oldIndexInChunk, newChunkId, newIndexInChunk)
 			}
 		}
@@ -1643,14 +1952,7 @@ export class EntityManager {
 		// Use scratch buffers to avoid allocating new masks.
 		const addedMask = this.tempArchetypeMask
 		const removedMask = this._destroySortKeys // Re-using a large-enough scratch buffer
-		addedMask.fill(0n)
-		removedMask.fill(0n)
-		for (let i = 0; i < MASK_PARTS; i++) {
-			const sourcePart = entityStore.archetypeMasks[sourceMaskOffset + i]
-			const targetPart = entityStore.archetypeMasks[targetMaskOffset + i]
-			addedMask[i] = targetPart & ~sourcePart
-			removedMask[i] = sourcePart & ~targetPart
-		}
+		this._computeAddedRemovedMasks(sourceArchetypeId, targetArchetypeId, addedMask, removedMask)
 
 		// 4c. Clear mask bits for components that were removed by this archetype change.
 		// handleEntityMoved copies ALL mask bits, including those for removed components.
@@ -1782,19 +2084,12 @@ export class EntityManager {
 		if (count > this._copyBatchCapacity) this._resizeCopyBatchArrays(count)
 
 		// --- 1. PREPARATION ---
-		const sourceMaskOffset = sourceArchetypeId * MASK_PARTS
-		const targetMaskOffset = targetArchetypeId * MASK_PARTS
 		const commonMask = this.tempArchetypeMask
 		const addedMask = this._destroySortKeys // Reuse a large enough scratch buffer
 		const removedMask = this._tempDestroySortKeys // Reuse another
 
-		for (let i = 0; i < MASK_PARTS; i++) {
-			const sourcePart = entityStore.archetypeMasks[sourceMaskOffset + i]
-			const targetPart = entityStore.archetypeMasks[targetMaskOffset + i]
-			commonMask[i] = sourcePart & targetPart
-			addedMask[i] = targetPart & ~sourcePart
-			removedMask[i] = sourcePart & ~targetPart
-		}
+		this._computeCommonMask(sourceArchetypeId, targetArchetypeId)
+		this._computeAddedRemovedMasks(sourceArchetypeId, targetArchetypeId, addedMask, removedMask)
 
 		// --- 2. BULK ALLOCATION & LOCATION UPDATE ---
 		const blockCount = this._allocateSpaceForNEntities(targetArchetypeId, count)
@@ -1901,7 +2196,7 @@ export class EntityManager {
 				const sourceTrackableIds = entityStore.archetypeTrackableComponentIds[sourceArchetypeId]
 				for (const typeId of sourceTrackableIds) {
 					const partIndex = Math.floor(typeId / 64)
-					if ((commonMask[partIndex] & (1n << BigInt(typeId % 64))) !== 0n) {
+					if ((commonMask[partIndex] & Schema.componentBitFlags[typeId]) !== 0n) {
 						for (let k = 0; k < blockSize; k++) {
 							this._copyReactivityData(oldChunkId, typeId, currentOldIndex + k, newChunkId, currentNewIndex + k)
 						}
@@ -1929,11 +2224,24 @@ export class EntityManager {
 		// --- 4b. Clear mask bits for removed components on each new location.
 		// handleEntitiesMovedInBatch copies ALL mask bits, including those for removed
 		// components. Clear them so stale state-mask bits don't linger.
+		// Precompute removed type IDs once to avoid re-scanning removedMask per entity.
+		let removedCount = 0
+		for (let p = 0; p < MASK_PARTS; p++) {
+			const removedPart = removedMask[p]
+			if (removedPart === 0n) continue
+			for (let b = 0; b < 64; b++) {
+				if ((removedPart & (1n << BigInt(b))) !== 0n) {
+					this.componentTypesScratch[removedCount++] = p * 64 + b
+				}
+			}
+		}
 		for (let i = 0; i < count; i++) {
 			const newPackedLocation = this._moveBatchNewPackedLocations[i]
 			const newChunkId = newPackedLocation & 0xffff
 			const newIndexInChunk = this._moveBatchNewIndices[i]
-			this._clearRemovedComponentMaskBits(removedMask, newChunkId, newIndexInChunk)
+			for (let r = 0; r < removedCount; r++) {
+				this._clearComponentMaskBits(this.componentTypesScratch[r], newChunkId, newIndexInChunk)
+			}
 		}
 
 		// --- 5. REMOVAL PASS (Batched by source chunk) ---
@@ -2497,6 +2805,24 @@ export class EntityManager {
 		this.markEntityDirty(chunkId, indexInChunk, componentTypeId, version)
 	}
 
+	/**
+	 * Single-entity enabled check. Returns true if the entity's `componentTypeId`
+	 * is currently enabled via its enable mask. Returns false if the entity is
+	 * inactive, not in a chunk, or the component is not declared enableable.
+	 * @param {bigint} entityId The entity to check.
+	 * @param {number} componentTypeId The component type ID.
+	 * @returns {boolean}
+	 */
+	isComponentEnabledById(entityId, componentTypeId) {
+		const maskId = this.entityMaskManager.getEnabledMask(componentTypeId)
+		if (maskId === undefined) return false
+
+		if (!this.isEntityActive(entityId)) return false
+		const chunkId = this.getEntityChunkId(entityId)
+		const indexInChunk = this.getEntityIndexInChunk(entityId)
+		return this.entityMaskManager.isBitSet(maskId, chunkId, indexInChunk)
+	}
+
 	markEntitiesDirty(chunkId, indexInChunk, componentTypeIds, version) {
 		for (const componentTypeId of componentTypeIds) {
 			const info = Schema.componentInfo[componentTypeId]
@@ -2537,6 +2863,79 @@ export class EntityManager {
 		for (let i = 0; i < size; i++) {
 			if (reactivity[i] > lastVersion) {
 				outBuffer[count++] = i
+			}
+		}
+		return count
+	}
+
+	/**
+	 * Single-entity dirty check. Returns true if the entity's `componentTypeId`
+	 * was modified after `lastVersion`. Returns false if the entity is inactive,
+	 * not in a chunk, or the component is not trackable.
+	 * @param {bigint} entityId The entity to check.
+	 * @param {number} componentTypeId The trackable component type ID.
+	 * @param {number} lastVersion Entities with reactivity version > lastVersion are dirty.
+	 * @returns {boolean}
+	 */
+	getDirtyById(entityId, componentTypeId, lastVersion) {
+		const info = Schema.componentInfo[componentTypeId]
+		if (!info.isTrackable) return false
+
+		if (!this.isEntityActive(entityId)) return false
+		const entityIndex = Number(entityId & 0xffffffffn)
+		const packedLocation = entityStore.entityPackedLocations[entityIndex]
+		if (packedLocation === 0) return false
+
+		const chunkId = packedLocation & 0xffff
+		const indexInChunk = entityStore.entityIndicesInChunk[entityIndex]
+
+		const reactivity = entityStore.chunkReactivityData[chunkId]?.[componentTypeId]
+		if (!reactivity) return false
+
+		return reactivity[indexInChunk] > lastVersion
+	}
+
+	/**
+	 * Returns indices of entities in `chunkId` that are both dirty (for `componentTypeId`)
+	 * and enabled (for `maskId`), in a single pass over the enabled set.
+	 *
+	 * This is more efficient than calling `getDirty` then `getEnabled` and intersecting:
+	 * it walks only enabled entities (mask word-scan) and tests reactivity per entity,
+	 * avoiding a full chunk reactivity scan and an intermediate intersection buffer.
+	 *
+	 * @param {number} chunkId The chunk to scan.
+	 * @param {number} componentTypeId The trackable component type to check dirtiness for.
+	 * @param {number} maskId The mask set ID to check enabled state for.
+	 * @param {number} lastVersion Entities with reactivity version > lastVersion are dirty.
+	 * @param {Uint32Array} outBuffer Output buffer for matching entity indices (ascending).
+	 * @returns {number} Number of indices written to outBuffer.
+	 */
+	getDirtyEnabledIndices(chunkId, componentTypeId, maskId, lastVersion, outBuffer) {
+		const reactivity = entityStore.chunkReactivityData[chunkId]?.[componentTypeId]
+		if (!reactivity) return 0
+
+		const size = entityStore.chunkSizes[chunkId]
+		if (size === 0) return 0
+
+		const maskSet = this.entityMaskManager.maskSets[maskId]
+		const mask = maskSet.masksByChunk[chunkId]
+		if (!mask) return 0 // No enabled entities in this chunk.
+
+		let count = 0
+		const numWords = Math.ceil(size / 32)
+		for (let w = 0; w < numWords; w++) {
+			let bits = mask[w]
+			if (bits === 0) continue
+			const offset = w << 5
+			while (bits !== 0) {
+				const t = bits & -bits
+				const indexInWord = 31 - Math.clz32(t)
+				const i = offset | indexInWord
+				if (i >= size) break
+				if (reactivity[i] > lastVersion) {
+					outBuffer[count++] = i
+				}
+				bits ^= t
 			}
 		}
 		return count
@@ -3001,23 +3400,13 @@ export class EntityManager {
 	}
 
 	/**
-	 * Immediate-mode method to set the data for a batch of components.
-	 * @param {bigint} entityId The entity to modify.
+	 * Writes a single-entity payload into the reusable immediate-mode buffer and
+	 * sets up the immediate reader. Allocation-free apart from a short-lived
+	 * Uint8Array view per property (already accounted for in callers).
 	 * @param {object} payload The compiled payload from PayloadCompiler.
-	 * @param {number} version The current game version.
-	 * @returns {boolean} True on success.
+	 * @private
 	 */
-	setComponentsDataImmediate(entityId, payload, version) {
-		if (!this.isEntityActive(entityId)) return false
-		// 1. Get location data without allocating an object.
-		const entityIndex = Number(entityId & 0xffffffffn)
-		const packedLocation = entityStore.entityPackedLocations[entityIndex]
-		if (packedLocation === 0) return false // Entity not in a chunk.
-
-		const chunkId = packedLocation & 0xffff
-		const indexInChunk = entityStore.entityIndicesInChunk[entityIndex]
-
-		// 2. Use the reusable immediate-mode buffer.
+	_writeImmediateBuffer(payload) {
 		const buffer = this.immediateBuffer
 		buffer.reset()
 
@@ -3042,11 +3431,33 @@ export class EntityManager {
 			buffer.writeBuffer(sliceView)
 		}
 
-		// 3. Use the reusable reader.
+		// Use the reusable reader.
 		const reader = this.immediateReader
 		reader.setBuffer(buffer)
+		return reader
+	}
 
-		// 4. Call the executor with the non-allocating location data.
+	/**
+	 * Sets component data on an entity immediately using a pre-compiled payload.
+	 * @param {bigint} entityId The entity to modify.
+	 * @param {object} payload The compiled payload from PayloadCompiler.
+	 * @param {number} version The current game version.
+	 * @returns {boolean} True on success.
+	 */
+	setComponentsDataImmediate(entityId, payload, version) {
+		if (!this.isEntityActive(entityId)) return false
+		// 1. Get location data without allocating an object.
+		const entityIndex = Number(entityId & 0xffffffffn)
+		const packedLocation = entityStore.entityPackedLocations[entityIndex]
+		if (packedLocation === 0) return false // Entity not in a chunk.
+
+		const chunkId = packedLocation & 0xffff
+		const indexInChunk = entityStore.entityIndicesInChunk[entityIndex]
+
+		// 2. Use the reusable immediate-mode buffer.
+		const reader = this._writeImmediateBuffer(payload)
+
+		// 3. Call the executor with the non-allocating location data.
 		this._setComponentsDataFromSoaBufferAtLocation(
 			chunkId,
 			indexInChunk,
@@ -3080,35 +3491,9 @@ export class EntityManager {
 		const indexInChunk = entityStore.entityIndicesInChunk[entityIndex]
 
 		// 2. Use the reusable immediate-mode buffer.
-		const buffer = this.immediateBuffer
-		buffer.reset()
+		const reader = this._writeImmediateBuffer(payload)
 
-		const count = 1 // Immediate mode always sets for a single entity.
-
-		// Write header
-		buffer.writeU32(count)
-
-		// Add padding
-		const dataAlignment = 8
-		const padding = (dataAlignment - (buffer.offset % dataAlignment)) % dataAlignment
-		for (let i = 0; i < padding; i++) {
-			buffer.writeU8(0)
-		}
-
-		// Write data blocks by copying slices
-		for (const item of payload.layout) {
-			const sourceBuffer = payload.buffers[item.componentName][item.propKey]
-			// This allocation is a minor trade-off for using the existing SoA-based executor method.
-			// It's a small, short-lived view for a single entity's property.
-			const sliceView = new Uint8Array(sourceBuffer.buffer, sourceBuffer.byteOffset, count * item.bytesPerElement)
-			buffer.writeBuffer(sliceView)
-		}
-
-		// 3. Use the reusable reader.
-		const reader = this.immediateReader
-		reader.setBuffer(buffer)
-
-		// 4. Call the silent executor with the non-allocating location data.
+		// 3. Call the silent executor with the non-allocating location data.
 		this._setComponentsDataFromSoaBufferAtLocationSilent(
 			chunkId,
 			indexInChunk,

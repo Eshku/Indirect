@@ -1,17 +1,6 @@
 const { engine } = await import(`@client/Engine.js`)
-const { ecs } = engine.getManagers()
+const ecs = await import('@core/ecs.js')
 
-import {
-	getQuery,
-	getComponentData,
-	getMaskId,
-	createScratchBuffer,
-	getIndicesFromMask,
-	clearBit,
-	setBit,
-	markEntityDirty,
-	markComponentDirty,
-} from '@core/systemAPI.js'
 
 const { playerProjectile, velocity, range, distanceTraveled, lifecycleState, visibility, tint } = ecs.getComponentIDs()
 const LIFECYCLE = ecs.getConstantsForProperty(lifecycleState, 'state')
@@ -22,13 +11,13 @@ const LIFECYCLE = ecs.getConstantsForProperty(lifecycleState, 'state')
  * instantly, no death animation).
  */
 
-const query = getQuery({
+const query = ecs.getQuery({
 	with: [playerProjectile, velocity, range, distanceTraveled, lifecycleState, visibility, tint],
 })
 
-let isActiveMaskId = getMaskId('isActive')
-let isDeadMaskId = getMaskId('isDead')
-let scratchBuffer = createScratchBuffer()
+let isActiveMaskId = ecs.getMaskId('isActive')
+let isDeadMaskId = ecs.getMaskId('isDead')
+let scratchBuffer = ecs.createScratchBuffer()
 
 ecs.registerTask({
 	name: 'ProjLifetime',
@@ -41,15 +30,15 @@ ecs.registerTask({
 
 		for (let i = 0; i < chunkIds.length; i++) {
 			const chunkId = chunkIds[i]
-			const velocities = getComponentData(chunkId, velocity)
-			const ranges = getComponentData(chunkId, range)
-			const distances = getComponentData(chunkId, distanceTraveled)
-			const states = getComponentData(chunkId, lifecycleState)
-			const visibilities = getComponentData(chunkId, visibility)
-			const tints = getComponentData(chunkId, tint)
+			const velocities = ecs.getComponentData(chunkId, velocity)
+			const ranges = ecs.getComponentData(chunkId, range)
+			const distances = ecs.getComponentData(chunkId, distanceTraveled)
+			const states = ecs.getComponentData(chunkId, lifecycleState)
+			const visibilities = ecs.getComponentData(chunkId, visibility)
+			const tints = ecs.getComponentData(chunkId, tint)
 			let wasChunkModified = false
 
-			const activeCount = getIndicesFromMask(isActiveMaskId, chunkId, scratchBuffer)
+			const activeCount = ecs.getIndicesFromMask(isActiveMaskId, chunkId, scratchBuffer)
 			for (let j = 0; j < activeCount; j++) {
 				const indexInChunk = scratchBuffer[j]
 
@@ -59,8 +48,8 @@ ecs.registerTask({
 				if (distances.value[indexInChunk] >= ranges.value[indexInChunk]) {
 					// Projectiles are instantly pooled, they do not have a death animation.
 					// We transition them from ACTIVE to DEAD for the PoolingSystem to handle.
-					clearBit(isActiveMaskId, chunkId, indexInChunk)
-					setBit(isDeadMaskId, chunkId, indexInChunk)
+					ecs.clearBit(isActiveMaskId, chunkId, indexInChunk)
+					ecs.setBit(isDeadMaskId, chunkId, indexInChunk)
 					states.state[indexInChunk] = LIFECYCLE.DEAD
 
 					// Also make them invisible and reset their tint immediately.
@@ -70,18 +59,19 @@ ecs.registerTask({
 					tints.b[indexInChunk] = 1.0
 					tints.a[indexInChunk] = 1.0
 
-					markEntityDirty(chunkId, indexInChunk, lifecycleState)
-					markEntityDirty(chunkId, indexInChunk, visibility)
-					markEntityDirty(chunkId, indexInChunk, tint)
+					ecs.markEntityDirty(chunkId, indexInChunk, lifecycleState)
+					ecs.markEntityDirty(chunkId, indexInChunk, visibility)
+					ecs.markEntityDirty(chunkId, indexInChunk, tint)
 					wasChunkModified = true
 				}
 			}
 
 			if (wasChunkModified) {
-				markComponentDirty(chunkId, lifecycleState)
-				markComponentDirty(chunkId, visibility)
-				markComponentDirty(chunkId, tint)
+				ecs.markComponentDirty(chunkId, lifecycleState)
+				ecs.markComponentDirty(chunkId, visibility)
+				ecs.markComponentDirty(chunkId, tint)
 			}
 		}
 	},
 })
+

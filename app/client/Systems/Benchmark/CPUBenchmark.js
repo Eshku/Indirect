@@ -1,14 +1,4 @@
-﻿const { engine } = await import(`@client/Engine.js`)
-const { ecs } = engine.getManagers()
-
-import {
-	getQuery,
-	compile,
-	instantiate,
-	getComponentData,
-	getChunkSize,
-	destroyEntitiesInChunk,
-} from '@core/systemAPI.js'
+const ecs = await import(`@core/ecs.js`)
 
 const { position, velocity, cpuTag } = ecs.getComponentIDs()
 const { parallelCpu } = ecs.getKernelIDs()
@@ -27,7 +17,7 @@ const benchmarkConfig = {
  * testing raw CPU throughput and the parallel scheduler's overhead/scaling.
  */
 
-const query = getQuery({ with: [position, velocity, cpuTag] })
+const query = ecs.getQuery({ with: [position, velocity, cpuTag] })
 let entityCount = 0
 let creationPayload = null
 
@@ -42,7 +32,7 @@ ecs.registerTask({
 				? benchmarkConfig.parallelEntityCount
 				: benchmarkConfig.singleThreadEntityCount
 
-		creationPayload = compile(
+		creationPayload = ecs.compile(
 			{
 				position: { x: 0.1, y: 0.2 },
 				velocity: { x: 0.3, y: 0.4 },
@@ -67,9 +57,9 @@ if (benchmarkConfig.activeMode === 'singleThread') {
 			const chunkIds = query.getChunks()
 			for (let i = 0; i < chunkIds.length; i++) {
 				const chunkId = chunkIds[i]
-				const positions = getComponentData(chunkId, position)
-				const velocities = getComponentData(chunkId, velocity)
-				const chunkSize = getChunkSize(chunkId)
+				const positions = ecs.getComponentData(chunkId, position)
+				const velocities = ecs.getComponentData(chunkId, velocity)
+				const chunkSize = ecs.getChunkSize(chunkId)
 
 				for (let j = 0; j < chunkSize; j++) {
 					// Read initial state once
@@ -120,6 +110,6 @@ if (benchmarkConfig.activeMode === 'parallel') {
 
 function spawnEntities() {
 	console.log(`CPUBenchmark (${benchmarkConfig.activeMode}): Spawning ${entityCount} entities...`)
-	instantiate(creationPayload, entityCount)
+	ecs.createEntity(creationPayload, entityCount)
 	console.log(`CPUBenchmark (${benchmarkConfig.activeMode}): Finished queueing ${entityCount} entities for creation.`)
 }

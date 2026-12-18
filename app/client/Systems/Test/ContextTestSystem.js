@@ -1,10 +1,8 @@
-const { engine } = await import(`@client/Engine.js`)
-const { ecs } = engine.getManagers()
+const ecs = await import('@core/ecs.js')
+
 const { contextTest } = ecs.getKernelIDs()
 
 const { contextTestTag } = ecs.getComponentIDs()
-
-import { compile, instantiate, getQuery, destroyEntitiesInChunk } from '@core/systemAPI.js'
 
 // --- Define shared resources in the module scope ---
 const sharedState = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
@@ -28,12 +26,12 @@ ecs.registerTask({
 	frequency: 'init',
 	type: 'main_thread',
 	function: () => {
-		query = getQuery({ with: [contextTestTag] })
+		query = ecs.getQuery({ with: [contextTestTag] })
 
-		creationPayload = compile({ contextTestTag: {} })
+		creationPayload = ecs.compile({ contextTestTag: {} })
 
 		// Create a single entity to ensure the schedule phase has a job to run.
-		instantiate(creationPayload, 1)
+		ecs.createEntity(creationPayload, 1)
 		console.log('[ContextTestSystem] Initialized and created a test entity.')
 	},
 })
@@ -102,3 +100,4 @@ ecs.registerTask({
 		globalThis.hasRunScheduleTest = false
 	},
 })
+

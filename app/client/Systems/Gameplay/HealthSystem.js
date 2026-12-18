@@ -1,20 +1,6 @@
 const { engine } = await import(`@client/Engine.js`)
-const { ecs } = engine.getManagers()
+const ecs = await import('@core/ecs.js')
 
-import {
-	getQuery,
-	getComponentData,
-	getEntities,
-	getMaskId,
-	createScratchBuffer,
-	getIndicesFromMask,
-	getDirty,
-	isBitSet,
-	clearBit,
-	setBit,
-	markEntityDirty,
-	markComponentDirty,
-} from '@core/systemAPI.js'
 
 const { health, lifecycleState, playerTag } = ecs.getComponentIDs()
 
@@ -26,16 +12,16 @@ const DEATH_ANIMATION_DURATION = 1
  * zero or below. Bridges taking damage and entering the pooling/cleanup pipeline.
  */
 
-const healthQuery = getQuery({
+const healthQuery = ecs.getQuery({
 	with: [health, lifecycleState],
 	modified: [health],
 })
 
-const playerQuery = getQuery({ with: [playerTag] })
+const playerQuery = ecs.getQuery({ with: [playerTag] })
 
-let isActiveMaskId = getMaskId('isActive')
-let isDyingMaskId = getMaskId('isDying')
-let scratchBuffer = createScratchBuffer()
+let isActiveMaskId = ecs.getMaskId('isActive')
+let isDyingMaskId = ecs.getMaskId('isDying')
+let scratchBuffer = ecs.createScratchBuffer()
 
 let playerId = 0n
 
@@ -59,10 +45,10 @@ ecs.registerTask({
 
 		for (let i = 0; i < changedChunkIds.length; i++) {
 			const chunkId = changedChunkIds[i]
-			const healths = getComponentData(chunkId, health)
-			const states = getComponentData(chunkId, lifecycleState)
-			getEntities(chunkId)
-			const changedCount = getDirty(chunkId, health, scratchBuffer)
+			const healths = ecs.getComponentData(chunkId, health)
+			const states = ecs.getComponentData(chunkId, lifecycleState)
+			ecs.getEntities(chunkId)
+			const changedCount = ecs.getDirty(chunkId, health, scratchBuffer)
 			let wasChunkModified = false
 
 			for (let j = 0; j < changedCount; j++) {
@@ -72,14 +58,14 @@ ecs.registerTask({
 				if (healths.current[indexInChunk] <= 0) {
 					// Only mark as DYING if it's currently ACTIVE (using the mask). This prevents
 					// redundant commands for entities already dying or pooled.
-					if (isBitSet(isActiveMaskId, chunkId, indexInChunk)) {
+					if (ecs.isBitSet(isActiveMaskId, chunkId, indexInChunk)) {
 						// Transition from ACTIVE to DYING
-						clearBit(isActiveMaskId, chunkId, indexInChunk)
-						setBit(isDyingMaskId, chunkId, indexInChunk)
+						ecs.clearBit(isActiveMaskId, chunkId, indexInChunk)
+						ecs.setBit(isDyingMaskId, chunkId, indexInChunk)
 						states.state[indexInChunk] = LIFECYCLE.DYING
 						states.timer[indexInChunk] = DEATH_ANIMATION_DURATION
 						states.duration[indexInChunk] = DEATH_ANIMATION_DURATION
-						markEntityDirty(chunkId, indexInChunk, lifecycleState)
+						ecs.markEntityDirty(chunkId, indexInChunk, lifecycleState)
 						wasChunkModified = true
 					}
 				}
@@ -88,8 +74,9 @@ ecs.registerTask({
 			// If any entity in this chunk had its lifecycle state changed, we must perform a
 			// broad-phase dirty mark so that reactive systems like PoolingSystem will process this chunk.
 			if (wasChunkModified) {
-				markComponentDirty(chunkId, lifecycleState)
+				ecs.markComponentDirty(chunkId, lifecycleState)
 			}
 		}
 	},
 })
+

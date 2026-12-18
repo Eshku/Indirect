@@ -25,10 +25,14 @@ export const OpCodes = Object.freeze({
 	SET_ENTITIES: 23, // for bulk-resetting pooled entities
 	SET_ENTITIES_SILENT: 28,
 	BULK_ADD_COMPONENTS_SILENT: 29,
+	BULK_SET_COMPONENTS: 30, // true bulk: one command, N entities, shared payload
+	BULK_SET_COMPONENTS_SILENT: 31,
+
+
 
 	// --- Creation (Phase: CREATE) ---
-	INSTANTIATE: 31,
-	INSTANTIATE_SILENT: 32,
+	CREATE: 33, // deferred creation via command buffer (one command, N entities)
+	CREATE_SILENT: 34, // deferred silent creation
 
 	// --- Bulk Immediate Commands ---
 	// These are special-case commands that are written directly to the compiled stream and bypass the main sort/compile pipeline.

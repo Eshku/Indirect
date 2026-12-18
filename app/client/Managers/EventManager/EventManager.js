@@ -62,8 +62,8 @@ const TYPED_ARRAY_MAP = {
  *     temporary array on every call, reducing garbage collection pressure in hot paths.
  */
 
-//! It is developer's responsibility to ensure reads follow only after writes and never in parallel (reads + writes)
-//! That is by design.
+// It is developer's responsibility to ensure reads follow only after writes and never in parallel (reads + writes)
+// That is by design.
 
 //! classic double-buffer implementation will be added eventually, so both approaches avaliable.
 

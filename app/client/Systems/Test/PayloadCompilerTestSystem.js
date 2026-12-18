@@ -1,8 +1,7 @@
-import { compile, instantiate, getQuery, flush, setComponents } from '@core/systemAPI.js'
+const ecs = await import('@core/ecs.js')
 
 const { engine } = await import(`@client/Engine.js`)
-const { ecs, testManager } = engine.getManagers()
-const { entityManager, componentManager, prefabManager } = ecs
+const { testManager, entityManager, componentManager, prefabManager } = engine.getManagers()
 const { stringInterningTable } = await import(`@indirect/StringInterningTable.js`)
 
 const { describe, it, expect } = await import(`@managers/TestManager/TestAPI.js`)
@@ -32,9 +31,9 @@ async function runPayloadCompilerTests() {
 	await prefabManager.preload(['test_prefab', 'ShorthandDefaultTest.prefab'])
 
 	describe('PayloadCompiler', () => {
-		describe('compile({ component: data }) - Single Component Payloads', () => {
+		describe('ecs.compile({ component: data }) - Single Component Payloads', () => {
 			it('should compile a basic component payload and create an entity with it', () => {
-				const payload = compile({ position: { x: 123, y: 456 }, testEntityTag: {} })
+				const payload = ecs.compile({ position: { x: 123, y: 456 }, testEntityTag: {} })
 
 				// Verify payload structure
 				expect(payload).toBeDefined()
@@ -57,31 +56,31 @@ async function runPayloadCompilerTests() {
 				expect(payload.buffers.position.x[0]).toBe(999)
 
 				// Verify by creating an entity and checking its state after flush
-				instantiate(payload, 1)
-				ecs.executeCommandBuffer() // Use the immediate-mode flush for tests
+				ecs.createEntity(payload, 1)
+				ecs.flush() // Use the immediate-mode flush for tests
 
-				const query = getQuery({ with: [position, testEntityTag] })
+				const query = ecs.getQuery({ with: [position, testEntityTag] })
 				const entityId = query.getSingleEntity()
 				expect(entityId).toBeDefined()
 
-				const pos = ecs.getComponent(entityId, 'position')
+				const pos = ecs.getComponentByName(entityId, 'position')
 
 				expect(pos.x).toBe(999)
 				expect(pos.y).toBe(456)
 
-				ecs.destroyEntity(entityId)
-				ecs.executeCommandBuffer()
+				ecs.destroyEntityImmediate(entityId)
+				ecs.flush()
 			})
 
 			it('should apply schema defaults for missing properties', () => {
-				const payload = compile({ position: { x: 50 } })
+				const payload = ecs.compile({ position: { x: 50 } })
 
 				expect(payload.buffers.position.x[0]).toBe(50)
 				// The 'y' value was not provided, so it should fall back to the schema default, which is 0.
 				expect(payload.buffers.position.y[0]).toBe(0)
 			})
 			it('should correctly compile a flat array of primitives', () => {
-				const payload = compile({
+				const payload = ecs.compile({
 					flatArrayComponent: { primitiveArray: [10, -20, 30] },
 				})
 
@@ -120,7 +119,7 @@ async function runPayloadCompilerTests() {
 					u8: 8,
 					boolean: true,
 				}
-				const payload = compile({ primitiveComponent: data })
+				const payload = ecs.compile({ primitiveComponent: data })
 
 				expect(payload.buffers.primitiveComponent.f64[0]).toBe(1.1)
 				// f32 will have precision loss
@@ -135,7 +134,7 @@ async function runPayloadCompilerTests() {
 			})
 
 			it('should correctly compile a string component', () => {
-				const payload = compile({ stringComponent: { value: 'test_string' } })
+				const payload = ecs.compile({ stringComponent: { value: 'test_string' } })
 				const internedId = stringInterningTable.intern('test_string')
 				expect(payload.buffers.stringComponent.value[0]).toBe(internedId)
 			})
@@ -143,27 +142,27 @@ async function runPayloadCompilerTests() {
 			it('should correctly compile an enum component', () => {
 				// The interpreter no longer supports string-to-number conversion for enums.
 				// Data must be provided in its raw, numeric form.
-				const payload = compile({ enumComponent: { state: 2 } })
+				const payload = ecs.compile({ enumComponent: { state: 2 } })
 				expect(payload.buffers.enumComponent.state[0]).toBe(2)
 			})
 
 			it('should correctly compile a bitmask component', () => {
 				// The interpreter no longer supports string-to-number conversion for bitmasks.
 				// Data must be provided in its raw, numeric form (1 | 4 = 5).
-				const payload = compile({ bitmaskComponent: { flags: 5 } })
+				const payload = ecs.compile({ bitmaskComponent: { flags: 5 } })
 				expect(payload.buffers.bitmaskComponent.flags[0]).toBe(5)
 			})
 
 			it('should correctly compile an entity reference component', () => {
 				const entityId = 1234567890123456789n
-				const payload = compile({ entityRefComponent: { target: entityId } })
+				const payload = ecs.compile({ entityRefComponent: { target: entityId } })
 
 				expect(payload.buffers.entityRefComponent.target).toBeInstanceOf(BigUint64Array)
 				expect(payload.buffers.entityRefComponent.target[0]).toBe(entityId)
 			})
 
 			it('should correctly compile an RPN component', () => {
-				const payload = compile({
+				const payload = ecs.compile({
 					rpnComponent: { formulas: ['10 * BASE'] },
 				})
 
@@ -196,7 +195,7 @@ async function runPayloadCompilerTests() {
 			it('should correctly compile a flat array of enums', () => {
 				// The interpreter no longer supports string-to-number conversion for enums in arrays.
 				// Data must be provided in its raw, numeric form.
-				const payload = compile({ flatArrayComponent: { enumArray: [1, 0] } })
+				const payload = ecs.compile({ flatArrayComponent: { enumArray: [1, 0] } })
 
 				const ea0 = payload.buffers.flatArrayComponent.enumArray0
 				const eaCount = payload.buffers.flatArrayComponent.enumArray_count
@@ -209,7 +208,7 @@ async function runPayloadCompilerTests() {
 			})
 
 			it('should correctly compile a flat array of strings', () => {
-				const payload = compile({ flatArrayComponent: { stringArray: ['a', 'b'] } })
+				const payload = ecs.compile({ flatArrayComponent: { stringArray: ['a', 'b'] } })
 
 				const sa0 = payload.buffers.flatArrayComponent.stringArray0
 				const saCount = payload.buffers.flatArrayComponent.stringArray_count
@@ -221,9 +220,9 @@ async function runPayloadCompilerTests() {
 			})
 		})
 
-		describe('compile(object | prefab) - Entity Payloads', () => {
+		describe('ecs.compile(object | prefab) - Entity Payloads', () => {
 			it('should apply defaults when a prefab uses a shorthand', () => {
-				const payload = compile('ShorthandDefaultTest.prefab', {
+				const payload = ecs.compile('ShorthandDefaultTest.prefab', {
 					overrides: { testEntityTag: {} },
 				})
 
@@ -238,25 +237,25 @@ async function runPayloadCompilerTests() {
 
 				// Verify by creating an entity
 				// Use the system's deferred command.
-				instantiate(payload, 1)
-				ecs.executeCommandBuffer()
+				ecs.createEntity(payload, 1)
+				ecs.flush()
 
 				// Use a query to find the real entity ID.
-				const query = getQuery({ with: [shorthandDefaultComponent, testEntityTag] })
+				const query = ecs.getQuery({ with: [shorthandDefaultComponent, testEntityTag] })
 				const realEntityId = query.getSingleEntity()
 				expect(realEntityId).toBeDefined()
 
-				const compData = ecs.getComponent(realEntityId, 'ShorthandDefaultComponent')
+				const compData = ecs.getComponentByName(realEntityId, 'ShorthandDefaultComponent')
 
 				expect(compData).toBeDefined()
 				expect(compData.value).toBe(123)
 				expect(compData.text).toBe('default_text')
 
-				ecs.destroyEntity(realEntityId)
+				ecs.destroyEntityImmediate(realEntityId)
 			})
 
 			it('should apply defaults when an object uses a shorthand', () => {
-				const payload = compile({
+				const payload = ecs.compile({
 					shorthandDefaultComponent: 456,
 					testEntityTag: {},
 				})
@@ -272,20 +271,20 @@ async function runPayloadCompilerTests() {
 				expect(payload.buffers.shorthandDefaultComponent.text[0]).toBe(internedDefaultText)
 
 				// Verify by creating an entity
-				instantiate(payload, 1)
-				ecs.executeCommandBuffer()
+				ecs.createEntity(payload, 1)
+				ecs.flush()
 
-				const query = getQuery({ with: [shorthandDefaultComponent, testEntityTag] })
+				const query = ecs.getQuery({ with: [shorthandDefaultComponent, testEntityTag] })
 				const realEntityId = query.getSingleEntity()
 				expect(realEntityId).toBeDefined()
 
-				const compData = ecs.getComponent(realEntityId, 'ShorthandDefaultComponent')
+				const compData = ecs.getComponentByName(realEntityId, 'ShorthandDefaultComponent')
 
 				expect(compData).toBeDefined()
 				expect(compData.value).toBe(456)
 				expect(compData.text).toBe('default_text')
 
-				ecs.destroyEntity(realEntityId)
+				ecs.destroyEntityImmediate(realEntityId)
 			})
 
 			it('should compile an entity from a component object', () => {
@@ -294,7 +293,7 @@ async function runPayloadCompilerTests() {
 					velocity: { x: 1, y: 2 },
 					testEntityTag: {}, // Add tag for isolation
 				}
-				const payload = compile(source)
+				const payload = ecs.compile(source)
 
 				// Verify payload structure
 				expect(payload).toBeDefined()
@@ -317,24 +316,24 @@ async function runPayloadCompilerTests() {
 				expect(payload.buffers.position.x[0]).toBe(-5)
 
 				// Verify by creating an entity
-				instantiate(payload, 1)
-				ecs.executeCommandBuffer()
+				ecs.createEntity(payload, 1)
+				ecs.flush()
 
-				const query = getQuery({ with: [position, velocity, testEntityTag] })
+				const query = ecs.getQuery({ with: [position, velocity, testEntityTag] })
 				const realEntityId = query.getSingleEntity()
 				expect(realEntityId).toBeDefined()
 
-				const pos = ecs.getComponent(realEntityId, 'Position')
-				const vel = ecs.getComponent(realEntityId, 'Velocity')
+				const pos = ecs.getComponentByName(realEntityId, 'Position')
+				const vel = ecs.getComponentByName(realEntityId, 'Velocity')
 
 				expect(pos).toEqual({ x: -5, y: 20 })
 				expect(vel).toEqual({ x: 1, y: 2 })
 
-				ecs.destroyEntity(realEntityId)
+				ecs.destroyEntityImmediate(realEntityId)
 			})
 
 			it('should compile an entity from a prefab name', () => {
-				const payload = compile('test_prefab')
+				const payload = ecs.compile('test_prefab')
 
 				// 1. Verify Archetype (test_prefab includes position, velocity, testEntityTag)
 				const expectedArchetype = entityManager.getArchetype([position, velocity, testEntityTag])
@@ -350,22 +349,22 @@ async function runPayloadCompilerTests() {
 				expect(payload.buffers.testEntityTag).toBeUndefined()
 
 				// Verify by creating an entity
-				instantiate(payload, 1)
-				ecs.executeCommandBuffer()
+				ecs.createEntity(payload, 1)
+				ecs.flush()
 
-				const query = getQuery({ with: [position, velocity, testEntityTag] })
+				const query = ecs.getQuery({ with: [position, velocity, testEntityTag] })
 				const realEntityId = query.getSingleEntity()
 				expect(realEntityId).toBeDefined()
 
-				const pos = ecs.getComponent(realEntityId, 'Position')
-				const vel = ecs.getComponent(realEntityId, 'Velocity')
-				const hasTag = ecs.hasComponent(realEntityId, 'TestEntityTag')
+				const pos = ecs.getComponentByName(realEntityId, 'Position')
+				const vel = ecs.getComponentByName(realEntityId, 'Velocity')
+				const hasTag = ecs.hasComponentByName(realEntityId, 'TestEntityTag')
 
 				expect(pos).toEqual({ x: 0, y: 0 })
 				expect(vel).toEqual({ x: 0, y: 0 })
 				expect(hasTag).toBe(true)
 
-				ecs.destroyEntity(realEntityId)
+				ecs.destroyEntityImmediate(realEntityId)
 			})
 
 			it('should compile an entity from a prefab with object overrides', () => {
@@ -373,7 +372,7 @@ async function runPayloadCompilerTests() {
 					position: { y: 99 },
 					velocity: { x: -10 },
 				}
-				const payload = compile('test_prefab', { overrides })
+				const payload = ecs.compile('test_prefab', { overrides })
 
 				// Prefab has Position: {x:0, y:0}, Velocity: {x:0, y:0}
 				// Overrides change y to 99 and x to -10
@@ -383,23 +382,23 @@ async function runPayloadCompilerTests() {
 				expect(payload.buffers.velocity.y[0]).toBe(0) // from prefab
 
 				// Verify by creating an entity
-				instantiate(payload, 1)
-				ecs.executeCommandBuffer()
+				ecs.createEntity(payload, 1)
+				ecs.flush()
 
-				const query = getQuery({ with: [position, velocity, testEntityTag] })
+				const query = ecs.getQuery({ with: [position, velocity, testEntityTag] })
 				const realEntityId = query.getSingleEntity()
 				expect(realEntityId).toBeDefined()
 
-				const pos = ecs.getComponent(realEntityId, 'Position')
-				const vel = ecs.getComponent(realEntityId, 'Velocity')
+				const pos = ecs.getComponentByName(realEntityId, 'Position')
+				const vel = ecs.getComponentByName(realEntityId, 'Velocity')
 
 				expect(pos).toEqual({ x: 0, y: 99 })
 				expect(vel).toEqual({ x: -10, y: 0 })
 
-				ecs.destroyEntity(realEntityId)
+				ecs.destroyEntityImmediate(realEntityId)
 			})
 			it('should correctly apply a shorthand override on a prefab', () => {
-				const payload = compile('ShorthandDefaultTest.prefab', {
+				const payload = ecs.compile('ShorthandDefaultTest.prefab', {
 					overrides: {
 						shorthandDefaultComponent: 999,
 						testEntityTag: {}, // Add tag for isolation
@@ -413,16 +412,16 @@ async function runPayloadCompilerTests() {
 				const internedDefaultText = stringInterningTable.intern('default_text')
 				expect(payload.buffers.shorthandDefaultComponent.text[0]).toBe(internedDefaultText)
 
-				instantiate(payload, 1)
-				ecs.executeCommandBuffer()
+				ecs.createEntity(payload, 1)
+				ecs.flush()
 
-				const query = getQuery({ with: [shorthandDefaultComponent, testEntityTag] })
+				const query = ecs.getQuery({ with: [shorthandDefaultComponent, testEntityTag] })
 				const realEntityId = query.getSingleEntity()
 				expect(realEntityId).toBeDefined()
 
-				const compData = ecs.getComponent(realEntityId, 'ShorthandDefaultComponent')
+				const compData = ecs.getComponentByName(realEntityId, 'ShorthandDefaultComponent')
 				expect(compData).toEqual({ value: 999, text: 'default_text' })
-				ecs.destroyEntity(realEntityId)
+				ecs.destroyEntityImmediate(realEntityId)
 			})
 		})
 
@@ -433,11 +432,11 @@ async function runPayloadCompilerTests() {
 				})
 
 				expect(entityId).toBeDefined()
-				const compData = ecs.getComponent(entityId, 'ShorthandDefaultComponent')
+				const compData = ecs.getComponentByName(entityId, 'ShorthandDefaultComponent')
 				expect(compData).toEqual({ value: 999, text: 'default_text' })
 
 				// Cleanup
-				ecs.destroyEntity(entityId)
+				ecs.destroyEntityImmediate(entityId)
 			})
 
 			it('should correctly apply a partial object override during immediate-mode instantiation', () => {
@@ -446,19 +445,19 @@ async function runPayloadCompilerTests() {
 				})
 
 				expect(entityId).toBeDefined()
-				const compData = ecs.getComponent(entityId, 'ShorthandDefaultComponent')
+				const compData = ecs.getComponentByName(entityId, 'ShorthandDefaultComponent')
 				expect(compData).toEqual({ value: 123, text: 'overridden text' })
 
 				// Cleanup
-				ecs.destroyEntity(entityId)
+				ecs.destroyEntityImmediate(entityId)
 			})
 		})
 
-		describe('compile() - Overrides and Excludes', () => {
+		describe('ecs.compile() - Overrides and Excludes', () => {
 			it('should compile from a prefab, applying overrides and excludes', () => {
 				// The 'test_prefab' has Position {x:0, y:0}, Velocity {x:0, y:0}, TestEntityTag
 				// The schema for Health has a default of { current: 100, max: 100 }
-				const payload = compile('test_prefab', {
+				const payload = ecs.compile('test_prefab', {
 					overrides: {
 						// Override the default for position
 						position: { x: 50, y: 50 },
@@ -487,36 +486,36 @@ async function runPayloadCompilerTests() {
 				expect(mutators.position.y[0]).toBe(50)
 
 				// 3. Verify on a real entity (via command buffer)
-				const creationPayload = compile({
+				const creationPayload = ecs.compile({
 					position: { x: 999, y: 999 },
 					velocity: { x: 1, y: 1 },
 					testEntityTag: {},
 				})
-				instantiate(creationPayload, 1)
-				flush()
+				ecs.createEntity(creationPayload, 1)
+				ecs.flush()
 
-				const query = getQuery({ with: [position, velocity, testEntityTag] })
+				const query = ecs.getQuery({ with: [position, velocity, testEntityTag] })
 				const realEntityId = query.getSingleEntity()
 				expect(realEntityId).toBeDefined()
 
-				setComponents(realEntityId, payload)
-				flush()
+				ecs.setComponents(realEntityId, payload)
+				ecs.flush()
 
-				const pos = ecs.getComponent(realEntityId, 'position')
-				const vel = ecs.getComponent(realEntityId, 'velocity')
+				const pos = ecs.getComponentByName(realEntityId, 'position')
+				const vel = ecs.getComponentByName(realEntityId, 'velocity')
 
 				// Position should be reset to the overridden default
 				expect(pos).toEqual({ x: 50, y: 50 })
 				// Velocity should be untouched because it was excluded from the payload
 				expect(vel).toEqual({ x: 1, y: 1 })
 
-				ecs.destroyEntity(realEntityId)
+				ecs.destroyEntityImmediate(realEntityId)
 			})
 
 			it('should use schema defaults when an empty object override is provided for a prefab', () => {
 				// The 'ShorthandDefaultTest.prefab' has { value: 123 } and a default text from schema.
 				// We override with an empty object to force a full reset to schema defaults.
-				const payload = compile('ShorthandDefaultTest.prefab', {
+				const payload = ecs.compile('ShorthandDefaultTest.prefab', {
 					overrides: {
 						shorthandDefaultComponent: {}, // This signals "use schema defaults"
 					},
@@ -531,7 +530,7 @@ async function runPayloadCompilerTests() {
 			describe('Shorthand error cases', () => {
 				it('should throw when shorthand data provided but no property marked shorthand:true', () => {
 					// 'position' has no property marked shorthand: true
-					expect(() => compile({ position: 456 })).toThrow()
+					expect(() => ecs.compile({ position: 456 })).toThrow()
 				})
 
 				it('should throw when multiple properties marked shorthand:true', () => {
@@ -551,7 +550,7 @@ async function runPayloadCompilerTests() {
 					position: {},
 					health: {},
 				}
-				const payload = compile(sourceObject, { excludes: [health] }) // Exclude health
+				const payload = ecs.compile(sourceObject, { excludes: [health] }) // Exclude health
 
 				// Verify Archetype & Size
 				const expectedArchetype = entityManager.getArchetype([position])
@@ -567,7 +566,7 @@ async function runPayloadCompilerTests() {
 				const overrides = {
 					position: { y: 99 }, // Override y
 				}
-				const payload = compile(sourceObject, { overrides })
+				const payload = ecs.compile(sourceObject, { overrides })
 
 				// Check that the override was applied and merged correctly
 				expect(payload.buffers.position.x[0]).toBe(10) // from source object
@@ -587,3 +586,4 @@ ecs.registerTask({
 	type: 'main_thread',
 	function: runPayloadCompilerTests,
 })
+

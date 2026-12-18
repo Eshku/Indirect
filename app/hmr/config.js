@@ -44,6 +44,7 @@ module.exports = {
 	 */
 
 	hmrEnabledForSystems: false, //! disabled as not ready for parallel systems and archetechture still wobbly.
+	//! functionality also mostly removed for now.
 	// Paths that trigger a full application restart.
 	// Watched by the external `dev-launcher.js`.
 	mainProcessPaths: [

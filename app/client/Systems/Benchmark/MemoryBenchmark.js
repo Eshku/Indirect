@@ -1,14 +1,4 @@
-const { engine } = await import(`@client/Engine.js`)
-const { ecs } = engine.getManagers()
-
-import {
-	getQuery,
-	compile,
-	instantiate,
-	getComponentData,
-	getChunkSize,
-	destroyEntitiesInChunk,
-} from '@core/systemAPI.js'
+const ecs = await import(`@core/ecs.js`)
 
 const { memoryComponent, memoryTag } = ecs.getComponentIDs()
 const { parallelMemory } = ecs.getKernelIDs()
@@ -29,7 +19,7 @@ const benchmarkConfig = {
  * mark data dirty, isolating the test to just read/write overhead.
  */
 
-const query = getQuery({ with: [memoryComponent, memoryTag] })
+const query = ecs.getQuery({ with: [memoryComponent, memoryTag] })
 let entityCount = 0
 let creationPayload = null
 
@@ -43,7 +33,7 @@ ecs.registerTask({
 			benchmarkConfig.activeMode === 'parallel'
 				? benchmarkConfig.parallelEntityCount
 				: benchmarkConfig.singleThreadEntityCount
-		creationPayload = compile(
+		creationPayload = ecs.compile(
 			{
 				memoryComponent: { value: 1 },
 				memoryTag: {},
@@ -63,8 +53,8 @@ if (benchmarkConfig.activeMode === 'singleThread') {
 			const chunkIds = query.getChunks()
 			for (let i = 0; i < chunkIds.length; i++) {
 				const chunkId = chunkIds[i]
-				const memoryComponents = getComponentData(chunkId, memoryComponent)
-				const chunkSize = getChunkSize(chunkId)
+				const memoryComponents = ecs.getComponentData(chunkId, memoryComponent)
+				const chunkSize = ecs.getChunkSize(chunkId)
 
 				for (let j = 0; j < chunkSize; j++) {
 					// Read and immediately write to the same location to test memory bandwidth.
@@ -104,7 +94,7 @@ if (benchmarkConfig.activeMode === 'parallel') {
 
 function spawnEntities() {
 	console.log(`MemoryBenchmark (${benchmarkConfig.activeMode}): Spawning ${entityCount} entities...`)
-	instantiate(creationPayload, entityCount)
+	ecs.createEntity(creationPayload, entityCount)
 	console.log(
 		`MemoryBenchmark (${benchmarkConfig.activeMode}): Finished queueing ${entityCount} entities for creation.`,
 	)

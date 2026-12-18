@@ -1,12 +1,7 @@
 const { engine } = await import(`@client/Engine.js`)
-const { ecs, layerManager, assetManager } = engine.getManagers()
+const ecs = await import('@core/ecs.js')
+const { layerManager, assetManager } = engine.getManagers()
 
-import {
-	getQuery,
-	getDirty,
-	getComponentData,
-	createScratchBuffer,
-} from '@core/systemAPI.js'
 const { stringInterningTable } = await import(`@indirect/StringInterningTable.js`)
 
 const { viewable, renderLayer } = ecs.getComponentIDs()
@@ -21,12 +16,12 @@ const UNINITIALIZED_REF = 0
  */
 
 
-let layerQuery = getQuery({
+let layerQuery = ecs.getQuery({
 	with: [viewable, renderLayer],
 	modified: [renderLayer],
 })
 let stringStorage = stringInterningTable.storage
-let scratchBuffer = createScratchBuffer()
+let scratchBuffer = ecs.createScratchBuffer()
 
 ecs.registerTask({
 	name: 'LayerFactory',
@@ -41,10 +36,10 @@ ecs.registerTask({
 			const chunkId = changedChunkIds[i]
 
 			// Narrow-phase: Get the specific indices of entities whose `renderLayer` component was marked dirty.
-			const dirtyCount = getDirty(chunkId, renderLayer, scratchBuffer)
+			const dirtyCount = ecs.getDirty(chunkId, renderLayer, scratchBuffer)
 
-			const viewableArrays = getComponentData(chunkId, viewable)
-			const layerArrays = getComponentData(chunkId, renderLayer)
+			const viewableArrays = ecs.getComponentData(chunkId, viewable)
+			const layerArrays = ecs.getComponentData(chunkId, renderLayer)
 
 			// Iterate only over the entities that were actually marked as dirty.
 			for (let j = 0; j < dirtyCount; j++) {
@@ -68,3 +63,4 @@ ecs.registerTask({
 		}
 	},
 })
+

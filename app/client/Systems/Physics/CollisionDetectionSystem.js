@@ -1,17 +1,7 @@
 const { engine } = await import(`@client/Engine.js`)
-const { ecs, physicsManager } = engine.getManagers()
+const ecs = await import('@core/ecs.js')
+const { physicsManager } = engine.getManagers()
 
-import {
-	getQuery,
-	getComponentData,
-	getEntities,
-	getMaskId,
-	createScratchBuffer,
-	getIndicesFromMask,
-	isBitSet,
-	markEntityDirty,
-	markComponentDirty,
-} from '@core/systemAPI.js'
 const { PhysicsLayers } = await import(`@managers/PhysicsManager/PhysicsManager.js`)
 
 const {
@@ -44,13 +34,13 @@ const MAX_AXES = 4
 let grid = null
 let collisionMatrix = null
 
-const damageableQuery = getQuery({
+const damageableQuery = ecs.getQuery({
 	with: [damageCollisionBuffer, lifecycleState],
 })
 
 // Query for "aggressors" - entities that initiate collision checks (player, projectiles).
 // This is the key optimization: we iterate over the small set of aggressors, not the large set of all enemies.
-const aggressorQuery = getQuery({
+const aggressorQuery = ecs.getQuery({
 	with: [position, collisionLayer, aabb, lifecycleState],
 	any: [circleCollider, boxCollider, orientedBoxCollider], // Must have a shape
 })
@@ -63,9 +53,9 @@ let orientedBoxColliderId = orientedBoxCollider
 let collisionLayerId = collisionLayer
 let damageCollisionBufferId = damageCollisionBuffer
 let aabbId = aabb
-let isActiveMaskId = getMaskId('isActive')
+let isActiveMaskId = ecs.getMaskId('isActive')
 
-let scratchBuffer = createScratchBuffer()
+let scratchBuffer = ecs.createScratchBuffer()
 let spatialQueryResult = {
 	count: 0,
 	capacity: MAX_QUERY_RESULTS,
@@ -149,9 +139,9 @@ ecs.registerTask({
 		// Reset the collision count for all entities from the previous frame.
 		const damageableChunkIds = damageableQuery.getChunks()
 		for (const chunkId of damageableChunkIds) {
-			const damageBuffers = getComponentData(chunkId, damageCollisionBufferId)
+			const damageBuffers = ecs.getComponentData(chunkId, damageCollisionBufferId)
 			if (damageBuffers) {
-				const activeCount = getIndicesFromMask(isActiveMaskId, chunkId, scratchBuffer)
+				const activeCount = ecs.getIndicesFromMask(isActiveMaskId, chunkId, scratchBuffer)
 
 				for (let i = 0; i < activeCount; i++) {
 					const indexInChunk = scratchBuffer[i]
@@ -164,10 +154,10 @@ ecs.registerTask({
 		// This is the aggressor-driven loop. We only iterate over players and projectiles.
 		const aggressorChunkIds = aggressorQuery.getChunks()
 		for (const chunkIdA of aggressorChunkIds) {
-			const aabbsA = getComponentData(chunkIdA, aabbId)
-			const layersA = getComponentData(chunkIdA, collisionLayerId)
-			const entitiesA = getEntities(chunkIdA)
-			const activeCountA = getIndicesFromMask(isActiveMaskId, chunkIdA, scratchBuffer)
+			const aabbsA = ecs.getComponentData(chunkIdA, aabbId)
+			const layersA = ecs.getComponentData(chunkIdA, collisionLayerId)
+			const entitiesA = ecs.getEntities(chunkIdA)
+			const activeCountA = ecs.getIndicesFromMask(isActiveMaskId, chunkIdA, scratchBuffer)
 
 			for (let i = 0; i < activeCountA; i++) {
 				const indexA = scratchBuffer[i]
@@ -203,11 +193,11 @@ ecs.registerTask({
 					// We must check that the neighbor has at least one buffer before trying to process it.
 					// This check is crucial because the spatial hash grid is populated with all collidables,
 					// but our primary query is only for entities that can receive events.
-					if (!getComponentData(chunkIdB, damageCollisionBufferId)) {
+					if (!ecs.getComponentData(chunkIdB, damageCollisionBufferId)) {
 						continue
 					}
 
-					const layersB = getComponentData(chunkIdB, collisionLayerId)
+					const layersB = ecs.getComponentData(chunkIdB, collisionLayerId)
 					const indexBInChunk = spatialQueryResult.entityIndices[j]
 
 					// Layer mask check: see if the entities' layers allow them to interact.
@@ -227,24 +217,24 @@ ecs.registerTask({
 		// --- Pass 3: Broad-Phase Dirty Marking ---
 		// Mark all chunks that had collisions written to them as dirty for reactive systems.
 		for (const chunkId of modifiedChunks) {
-			markComponentDirty(chunkId, damageCollisionBufferId)
+			ecs.markComponentDirty(chunkId, damageCollisionBufferId)
 		}
 	},
 })
 
 function _checkAndRecordCollision(chunkIdA, indexA, chunkIdB, indexB, entityAId, entityBId) {
 	// --- Gather all necessary component data without creating objects ---
-	const posA = getComponentData(chunkIdA, positionId)
-	const posB = getComponentData(chunkIdB, positionId)
+	const posA = ecs.getComponentData(chunkIdA, positionId)
+	const posB = ecs.getComponentData(chunkIdB, positionId)
 
-	const circleA = getComponentData(chunkIdA, circleColliderId)
-	const circleB = getComponentData(chunkIdB, circleColliderId)
-	const boxA = getComponentData(chunkIdA, boxColliderId)
-	const boxB = getComponentData(chunkIdB, boxColliderId)
-	const aabbA = getComponentData(chunkIdA, aabbId)
-	const aabbB = getComponentData(chunkIdB, aabbId)
-	const obbA = getComponentData(chunkIdA, orientedBoxColliderId)
-	const obbB = getComponentData(chunkIdB, orientedBoxColliderId)
+	const circleA = ecs.getComponentData(chunkIdA, circleColliderId)
+	const circleB = ecs.getComponentData(chunkIdB, circleColliderId)
+	const boxA = ecs.getComponentData(chunkIdA, boxColliderId)
+	const boxB = ecs.getComponentData(chunkIdB, boxColliderId)
+	const aabbA = ecs.getComponentData(chunkIdA, aabbId)
+	const aabbB = ecs.getComponentData(chunkIdB, aabbId)
+	const obbA = ecs.getComponentData(chunkIdA, orientedBoxColliderId)
+	const obbB = ecs.getComponentData(chunkIdB, orientedBoxColliderId)
 
 	// This is the data-oriented narrow-phase. We add optimized checks for common pairs.
 	// The order of checks matters; we start with the most common pairs.
@@ -410,12 +400,12 @@ function _projectCircleOntoAxis(out_projection, circleX, circleY, radius, axisX,
 }
 
 function _checkOBBvsOBB(chunkIdA, indexA, chunkIdB, indexB) {
-	const posA = getComponentData(chunkIdA, positionId)
-	const obbA = getComponentData(chunkIdA, orientedBoxColliderId)
-	const rotA = getComponentData(chunkIdA, rotationId)
-	const posB = getComponentData(chunkIdB, positionId)
-	const obbB = getComponentData(chunkIdB, orientedBoxColliderId)
-	const rotB = getComponentData(chunkIdB, rotationId)
+	const posA = ecs.getComponentData(chunkIdA, positionId)
+	const obbA = ecs.getComponentData(chunkIdA, orientedBoxColliderId)
+	const rotA = ecs.getComponentData(chunkIdA, rotationId)
+	const posB = ecs.getComponentData(chunkIdB, positionId)
+	const obbB = ecs.getComponentData(chunkIdB, orientedBoxColliderId)
+	const rotB = ecs.getComponentData(chunkIdB, rotationId)
 
 	// Get corners for both OBBs into reusable buffers
 	_getOBBCorners(
@@ -472,11 +462,11 @@ function _checkOBBvsOBB(chunkIdA, indexA, chunkIdB, indexB) {
 }
 
 function _checkOBBvsCircle(obbChunkId, obbIndex, circleChunkId, circleIndex) {
-	const posO = getComponentData(obbChunkId, positionId)
-	const obb = getComponentData(obbChunkId, orientedBoxColliderId)
-	const rotO = getComponentData(obbChunkId, rotationId)
-	const posC = getComponentData(circleChunkId, positionId)
-	const circle = getComponentData(circleChunkId, circleColliderId)
+	const posO = ecs.getComponentData(obbChunkId, positionId)
+	const obb = ecs.getComponentData(obbChunkId, orientedBoxColliderId)
+	const rotO = ecs.getComponentData(obbChunkId, rotationId)
+	const posC = ecs.getComponentData(circleChunkId, positionId)
+	const circle = ecs.getComponentData(circleChunkId, circleColliderId)
 
 	const obbAngle = rotO.angle[obbIndex]
 	const circleX = posC.x[circleIndex]
@@ -559,11 +549,11 @@ function _checkOBBvsCircle(obbChunkId, obbIndex, circleChunkId, circleIndex) {
 
 function _checkOBBvsAABB(obbChunkId, obbIndex, aabbChunkId, aabbIndex) {
 	// This is a simplified OBB vs OBB check where the second OBB has an angle of 0.
-	const posO = getComponentData(obbChunkId, positionId)
-	const obb = getComponentData(obbChunkId, orientedBoxColliderId)
-	const rotO = getComponentData(obbChunkId, rotationId)
-	const posA = getComponentData(aabbChunkId, positionId)
-	const box = getComponentData(aabbChunkId, boxColliderId)
+	const posO = ecs.getComponentData(obbChunkId, positionId)
+	const obb = ecs.getComponentData(obbChunkId, orientedBoxColliderId)
+	const rotO = ecs.getComponentData(obbChunkId, rotationId)
+	const posA = ecs.getComponentData(aabbChunkId, positionId)
+	const box = ecs.getComponentData(aabbChunkId, boxColliderId)
 
 	// Get corners for OBB
 	_getOBBCorners(
@@ -625,7 +615,7 @@ function _checkOBBvsAABB(obbChunkId, obbIndex, aabbChunkId, aabbIndex) {
 }
 
 function _addCollision(chunkId, indexInChunk, otherEntityId) {
-	const buffer = getComponentData(chunkId, damageCollisionBufferId)
+	const buffer = ecs.getComponentData(chunkId, damageCollisionBufferId)
 	// If the entity doesn't have the required buffer type, do nothing.
 	if (!buffer) return
 
@@ -663,6 +653,7 @@ function _addCollision(chunkId, indexInChunk, otherEntityId) {
 
 		modifiedChunks.add(chunkId)
 
-		markEntityDirty(chunkId, indexInChunk, damageCollisionBufferId)
+		ecs.markEntityDirty(chunkId, indexInChunk, damageCollisionBufferId)
 	}
 }
+

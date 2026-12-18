@@ -1,7 +1,6 @@
 const { engine } = await import(`@client/Engine.js`)
-const { ecs } = engine.getManagers()
+const ecs = await import('@core/ecs.js')
 
-import { getQuery, getComponentData, getMaskId, createScratchBuffer, getIndicesFromMask } from '@core/systemAPI.js'
 
 const { velocity, speed, movementIntent } = ecs.getComponentIDs()
 
@@ -10,12 +9,12 @@ const { velocity, speed, movementIntent } = ecs.getComponentIDs()
  * into a velocity, which `ApplyVelocity` then integrates into position.
  */
 
-const query = getQuery({
+const query = ecs.getQuery({
 	with: [velocity, speed, movementIntent],
 })
 
-let isActiveMaskId = getMaskId('isActive')
-let scratchBuffer = createScratchBuffer()
+let isActiveMaskId = ecs.getMaskId('isActive')
+let scratchBuffer = ecs.createScratchBuffer()
 
 ecs.registerTask({
 	name: 'Movement',
@@ -27,9 +26,9 @@ ecs.registerTask({
 		const chunkIds = query.getChunks()
 		for (let i = 0; i < chunkIds.length; i++) {
 			const chunkId = chunkIds[i]
-			const velocityArrays = getComponentData(chunkId, velocity)
-			const intentArrays = getComponentData(chunkId, movementIntent)
-			const speedArrays = getComponentData(chunkId, speed)
+			const velocityArrays = ecs.getComponentData(chunkId, velocity)
+			const intentArrays = ecs.getComponentData(chunkId, movementIntent)
+			const speedArrays = ecs.getComponentData(chunkId, speed)
 
 			const velX = velocityArrays.x
 			const velY = velocityArrays.y
@@ -37,7 +36,7 @@ ecs.registerTask({
 			const intentY = intentArrays.desiredY
 			const speedVal = speedArrays.value
 
-			const activeCount = getIndicesFromMask(isActiveMaskId, chunkId, scratchBuffer)
+			const activeCount = ecs.getIndicesFromMask(isActiveMaskId, chunkId, scratchBuffer)
 			for (let j = 0; j < activeCount; j++) {
 				const indexInChunk = scratchBuffer[j]
 
@@ -47,3 +46,4 @@ ecs.registerTask({
 		}
 	},
 })
+

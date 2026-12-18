@@ -1,0 +1,108 @@
+/* Panel container */
+#performance-monitor {
+    position: absolute;
+    left: 10px;
+    top: 10px;
+    padding: 10px;
+    width: 280px;
+    background-color: rgba(0, 0, 0, 0.6);
+    color: white;
+    font-family: Consolas, "Courier New", monospace;
+    font-size: 13px;
+    line-height: 1.4;
+    z-index: 100;
+    border: 1px solid #444;
+    border-radius: 4px;
+}
+
+/* Panel title */
+#performance-monitor .panel-title {
+    font-weight: bold;
+    font-size: 16px;
+    text-align: center;
+    margin-bottom: 10px;
+    border-bottom: 1px solid #444;
+    padding-bottom: 5px;
+}
+
+/* Section separators (hr) */
+#performance-monitor .section-hr {
+    border-color: #444;
+    margin-top: 10px;
+    margin-bottom: 5px;
+}
+
+/* Systems list header */
+#performance-monitor .systems-header {
+    display: flex;
+    justify-content: space-between;
+    gap: 10px;
+    padding-bottom: 5px;
+    font-weight: bold;
+    border-bottom: 1px solid #555;
+    margin-bottom: 5px;
+}
+
+#performance-monitor .systems-header-name {
+    flex: 2;
+    text-align: left;
+}
+
+#performance-monitor .systems-header-value {
+    flex: 1;
+    text-align: right;
+}
+
+/* Pinned separator */
+#performance-monitor .pinned-separator {
+    border-color: #555;
+    margin: 5px 0;
+    border-style: dashed;
+}
+
+/* System rows (base layout) */
+#performance-monitor .system-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    cursor: pointer;
+    padding: 1px 2px;
+    border-radius: 2px;
+}
+
+#performance-monitor .system-row.bold {
+    font-weight: bold;
+}
+
+/* Non-interactive rows (categories and total) — no hover/cursor */
+#performance-monitor .system-row.category-row,
+#performance-monitor .system-row.total-row {
+    cursor: default;
+}
+
+#performance-monitor .system-row-name {
+    flex: 2;
+    text-align: left;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+#performance-monitor .system-row-value {
+    flex: 1;
+    text-align: right;
+}
+
+/* State classes (toggled via JS) */
+#performance-monitor .system-row.pinned {
+    background-color: rgba(255, 255, 100, 0.1);
+}
+
+#performance-monitor .system-row.breaching {
+    color: #ff6b6b;
+}
+
+#performance-monitor .hidden {
+    display: none;
+}

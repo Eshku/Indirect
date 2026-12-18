@@ -1,7 +1,6 @@
 const { engine } = await import(`@client/Engine.js`)
-const { ecs } = engine.getManagers()
-
-import { getQuery, getComponentData, createScratchBuffer, getDirty } from '@core/systemAPI.js'
+const ecs = await import('@core/ecs.js')
+const { systemManager } = engine.getManagers()
 
 const { reactivityComponent, reactivityTarget } = ecs.getComponentIDs()
 
@@ -11,16 +10,16 @@ const { reactivityComponent, reactivityTarget } = ecs.getComponentIDs()
  * cross-group reactivity for direct writes (`mark...Dirty`).
  */
 
-const reactiveQuery = getQuery({
+const reactiveQuery = ecs.getQuery({
 	with: [reactivityTarget, reactivityComponent],
 	modified: [reactivityComponent],
 })
 
-const entityQuery = getQuery({
+const entityQuery = ecs.getQuery({
 	with: [reactivityTarget, reactivityComponent],
 })
 
-let scratchBuffer = createScratchBuffer()
+let scratchBuffer = ecs.createScratchBuffer()
 let testComplete = false
 let testEntityId = null
 let foundOnVersion = undefined
@@ -38,18 +37,20 @@ ecs.registerTask({
 
 		if (!testEntityId) return // Wait for the writer system to create it
 
-		const entityLocation = ecs.getEntityLocation(testEntityId)
-		if (!entityLocation) return
+		const entityLocation = {}
+		if (!ecs.getEntityLocation(testEntityId, entityLocation)) return
 		//entity exist
 
 		const { chunkId } = entityLocation
-		const reactivity = getComponentData(chunkId, reactivityComponent)
+		const reactivity = ecs.getComponentData(chunkId, reactivityComponent)
 		const currentValue = reactivity.value[entityLocation.indexInChunk]
 
 		// For logging purposes, we can get the current version directly from the scheduler.
-		const currentVersion = ecs.systemManager.scheduler.globalVersion
+		const currentVersion = systemManager.scheduler.globalVersion
 
 		console.log(`READER LOGS:`)
+
+		//! frame one change detected, that might be an issue.
 
 		console.log(
 			`Frame ${frameCounter}: Found entity with reactivity value ${currentValue} on Version ${currentVersion}`,
@@ -66,7 +67,7 @@ ecs.registerTask({
 		console.log(`Changed chunks (Broad Phase):`)
 		console.log(changedChunks)
 
-		const dirtyCount = getDirty(chunkId, reactivityComponent, scratchBuffer)
+		const dirtyCount = ecs.getDirty(chunkId, reactivityComponent, scratchBuffer)
 		if (dirtyCount > 0) {
 			narrowPhaseFoundVersion = currentVersion
 		}
@@ -76,7 +77,7 @@ ecs.registerTask({
 
 		if (currentVersion === foundOnVersion + 1) {
 			const changedChunks = reactiveQuery.getChunks()
-			const dirtyCount = getDirty(chunkId, reactivityComponent, scratchBuffer)
+			const dirtyCount = ecs.getDirty(chunkId, reactivityComponent, scratchBuffer)
 
 			console.log(`Next Frame found:`)
 			console.log(`Chunks:`)
@@ -89,3 +90,4 @@ ecs.registerTask({
 		}
 	},
 })
+

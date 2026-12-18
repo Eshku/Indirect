@@ -1,7 +1,5 @@
-const { engine } = await import(`@client/Engine.js`)
-const { ecs } = engine.getManagers()
+const ecs = await import('@core/ecs.js')
 
-import { compile, instantiate, getQuery, destroyEntitiesInChunk } from '@core/systemAPI.js'
 
 const { position, velocity, dependencyTestTag } = ecs.getComponentIDs()
 const { dependencyA } = ecs.getKernelIDs()
@@ -20,9 +18,9 @@ const INIT_TASK = ecs.registerTask({
 	frequency: 'init',
 	type: 'main_thread',
 	function: () => {
-		query = getQuery({ with: [position, velocity, dependencyTestTag] })
+		query = ecs.getQuery({ with: [position, velocity, dependencyTestTag] })
 
-		creationPayload = compile(
+		creationPayload = ecs.compile(
 			{
 				position: { x: 0, y: 0 },
 				velocity: { x: 0, y: 0 }, // Initial value is 0
@@ -36,11 +34,11 @@ const INIT_TASK = ecs.registerTask({
 		// from a previous run before creating new ones.
 		const chunkIds = query.getChunks()
 		for (let i = 0; i < chunkIds.length; i++) {
-			destroyEntitiesInChunk(chunkIds[i])
+			ecs.destroyEntitiesInChunk(chunkIds[i])
 		}
 
 		// Create a batch of identical entities for the test.
-		instantiate(creationPayload, 1000)
+		ecs.createEntity(creationPayload, 1000)
 	},
 })
 
@@ -67,3 +65,4 @@ const KERNEL_TASK = ecs.registerTask({
 		velocity,
 	},
 })
+

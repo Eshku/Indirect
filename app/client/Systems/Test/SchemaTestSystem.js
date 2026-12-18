@@ -1,6 +1,5 @@
-const { engine } = await import(`@client/Engine.js`)
-const { ecs } = engine.getManagers()
-const { componentManager } = ecs
+const ecs = await import('@core/ecs.js')
+
 const { testManager } = await import(`@client/Managers/TestManager/TestManager.js`)
 const { describe, it, expect } = await import(`@client/Managers/TestManager/TestAPI.js`)
 
@@ -44,9 +43,9 @@ function runSchemaTests() {
 					u8: 12,
 					boolean: true,
 				}
-				const entityId = ECS.createEntity({ PrimitiveComponent: initialData })
+				const entityId = ecs.createEntityImmediate({ PrimitiveComponent: initialData })
 
-				const retrievedData = ECS.getComponent(entityId, 'PrimitiveComponent')
+				const retrievedData = ecs.getComponentByName(entityId, 'PrimitiveComponent')
 
 				// f32 has precision limitations, so we check it with a tolerance.
 				expect(retrievedData.f32).not.toBe(initialData.f32) // It won't be exact
@@ -62,20 +61,20 @@ function runSchemaTests() {
 				expect(retrievedData.u8).toBe(initialData.u8)
 				expect(retrievedData.boolean).toBe(1) // Booleans are stored as 1/0
 
-				ECS.destroyEntity(entityId)
+				ecs.destroyEntityImmediate(entityId)
 			})
 		}
 
 		if (testConfig.internedStrings) {
 			it('should correctly store and retrieve interned strings', () => {
 				const initialData = { value: 'hello_world' }
-				const entityId = ECS.createEntity({ StringComponent: initialData })
+				const entityId = ecs.createEntityImmediate({ StringComponent: initialData })
 
-				const retrievedData = ECS.getComponent(entityId, 'StringComponent')
+				const retrievedData = ecs.getComponentByName(entityId, 'StringComponent')
 
 				expect(retrievedData.value).toBe('hello_world')
 
-				ECS.destroyEntity(entityId)
+				ecs.destroyEntityImmediate(entityId)
 			})
 		}
 
@@ -83,14 +82,14 @@ function runSchemaTests() {
 			it('should correctly store and retrieve enum values', () => {
 				const stateConstants = ecs.getConstantsForProperty('EnumComponent', 'state')
 				const initialData = { state: stateConstants.JUMPING } // Use numeric value
-				const entityId = ECS.createEntity({ EnumComponent: initialData })
+				const entityId = ecs.createEntityImmediate({ EnumComponent: initialData })
 
-				const retrievedData = ECS.getComponent(entityId, 'EnumComponent')
+				const retrievedData = ecs.getComponentByName(entityId, 'EnumComponent')
 
 				// The component now returns the raw numeric value.
 				expect(retrievedData.state).toBe(stateConstants.JUMPING)
 
-				ECS.destroyEntity(entityId)
+				ecs.destroyEntityImmediate(entityId)
 			})
 		}
 
@@ -106,15 +105,15 @@ function runSchemaTests() {
 			it('should correctly store and retrieve bitmask values', () => {
 				const flagConstants = ecs.getConstantsForProperty('BitmaskComponent', 'flags')
 				const initialData = { flags: flagConstants.FLAG_A | flagConstants.FLAG_C } // Use numeric value
-				const entityId = ecs.createEntity({ BitmaskComponent: initialData })
+				const entityId = ecs.createEntityImmediate({ BitmaskComponent: initialData })
 
-				const retrievedData = ecs.getComponent(entityId, 'BitmaskComponent')
+				const retrievedData = ecs.getComponentByName(entityId, 'BitmaskComponent')
 
 				// The component now returns the raw numeric bitmask.
 				const expectedFlags = flagConstants.FLAG_A | flagConstants.FLAG_C
 				expect(retrievedData.flags).toBe(expectedFlags)
 
-				ECS.destroyEntity(entityId)
+				ecs.destroyEntityImmediate(entityId)
 			})
 		}
 
@@ -131,16 +130,16 @@ function runSchemaTests() {
 				const initialData = {
 					primitiveArray: [10, -20, 30],
 				}
-				const entityId = ECS.createEntity({ FlatArrayComponent: initialData })
+				const entityId = ecs.createEntityImmediate({ FlatArrayComponent: initialData })
 
-				const retrievedData = ECS.getComponent(entityId, 'FlatArrayComponent')
+				const retrievedData = ecs.getComponentByName(entityId, 'FlatArrayComponent')
 
 				expect(retrievedData.primitiveArray).toEqual([10, -20, 30])
 				// Ensure other arrays in the component are empty
 				expect(retrievedData.enumArray).toEqual([])
 				expect(retrievedData.stringArray).toEqual([])
 
-				ECS.destroyEntity(entityId)
+				ecs.destroyEntityImmediate(entityId)
 			})
 		}
 
@@ -150,15 +149,15 @@ function runSchemaTests() {
 				const initialData = {
 					enumArray: [enumArrayConstants.VAL2, enumArrayConstants.VAL1], // Use numeric values
 				}
-				const entityId = ECS.createEntity({ FlatArrayComponent: initialData })
-				const retrievedData = ECS.getComponent(entityId, 'FlatArrayComponent')
+				const entityId = ecs.createEntityImmediate({ FlatArrayComponent: initialData })
+				const retrievedData = ecs.getComponentByName(entityId, 'FlatArrayComponent')
 
 				// The component now returns raw numeric values in the array.
 				expect(retrievedData.enumArray).toEqual([enumArrayConstants.VAL2, enumArrayConstants.VAL1])
 				expect(retrievedData.primitiveArray).toEqual([])
 				expect(retrievedData.stringArray).toEqual([])
 
-				ECS.destroyEntity(entityId)
+				ecs.destroyEntityImmediate(entityId)
 			})
 		}
 
@@ -167,14 +166,14 @@ function runSchemaTests() {
 				const initialData = {
 					stringArray: ['first', 'second', 'third'],
 				}
-				const entityId = ECS.createEntity({ FlatArrayComponent: initialData })
-				const retrievedData = ECS.getComponent(entityId, 'FlatArrayComponent')
+				const entityId = ecs.createEntityImmediate({ FlatArrayComponent: initialData })
+				const retrievedData = ecs.getComponentByName(entityId, 'FlatArrayComponent')
 
 				expect(retrievedData.stringArray).toEqual(['first', 'second', 'third'])
 				expect(retrievedData.primitiveArray).toEqual([])
 				expect(retrievedData.enumArray).toEqual([])
 
-				ECS.destroyEntity(entityId)
+				ecs.destroyEntityImmediate(entityId)
 			})
 		}
 
@@ -185,33 +184,33 @@ function runSchemaTests() {
 					enumArray: [],
 					stringArray: ['one', 'two'],
 				}
-				const entityId = ECS.createEntity({ FlatArrayComponent: initialData })
-				const retrievedData = ECS.getComponent(entityId, 'FlatArrayComponent')
+				const entityId = ecs.createEntityImmediate({ FlatArrayComponent: initialData })
+				const retrievedData = ecs.getComponentByName(entityId, 'FlatArrayComponent')
 
 				expect(retrievedData.primitiveArray).toEqual([5])
 				expect(retrievedData.enumArray).toEqual([])
 				expect(retrievedData.stringArray).toEqual(['one', 'two'])
 
-				ECS.destroyEntity(entityId)
+				ecs.destroyEntityImmediate(entityId)
 			})
 		}
 
 		if (testConfig.flatArrayEntities) {
 			it('should correctly store and retrieve a flat array of entity references', () => {
-				const e1 = ECS.createEntity()
-				const e2 = ECS.createEntity()
+				const e1 = ecs.createEntityImmediate()
+				const e2 = ecs.createEntityImmediate()
 
 				const initialData = {
 					targets: [e1, e2],
 				}
-				const entityId = ECS.createEntity({ EntityRefArrayComponent: initialData })
-				const retrievedData = ECS.getComponent(entityId, 'EntityRefArrayComponent')
+				const entityId = ecs.createEntityImmediate({ EntityRefArrayComponent: initialData })
+				const retrievedData = ecs.getComponentByName(entityId, 'EntityRefArrayComponent')
 
 				expect(retrievedData.targets).toEqual([e1, e2])
 
-				ECS.destroyEntity(e1)
-				ECS.destroyEntity(e2)
-				ECS.destroyEntity(entityId)
+				ecs.destroyEntityImmediate(e1)
+				ecs.destroyEntityImmediate(e2)
+				ecs.destroyEntityImmediate(entityId)
 			})
 		}
 
@@ -219,9 +218,9 @@ function runSchemaTests() {
 			it('should correctly store and retrieve component references', () => {
 				// This test assumes a `ComponentRefComponent` with `{ ref: { type: 'component' } }` is defined.
 				const initialData = { ref: 'position' } // Use string name
-				const entityId = ECS.createEntity({ ComponentRefComponent: initialData })
+				const entityId = ecs.createEntityImmediate({ ComponentRefComponent: initialData })
 
-				const retrievedData = ECS.getComponent(entityId, 'ComponentRefComponent')
+				const retrievedData = ecs.getComponentByName(entityId, 'ComponentRefComponent')
 
 				// Add a check to ensure the component was retrieved before accessing its properties.
 				// This will give a more informative test failure message.
@@ -230,7 +229,7 @@ function runSchemaTests() {
 				// The `reconstruct` function (called by getComponent) should convert the stored typeID back to its string name.
 				expect(retrievedData.ref).toBe('position')
 
-				ECS.destroyEntity(entityId)
+				ecs.destroyEntityImmediate(entityId)
 			})
 		}
 
@@ -239,9 +238,9 @@ function runSchemaTests() {
 				const initialData = {
 					formulas: ['10 * BASE + 5'],
 				}
-				const entityId = ECS.createEntity({ RpnComponent: initialData })
+				const entityId = ecs.createEntityImmediate({ RpnComponent: initialData })
 
-				const retrievedData = ECS.getComponent(entityId, 'RpnComponent')
+				const retrievedData = ecs.getComponentByName(entityId, 'RpnComponent')
 
 				// The 'read' path for RPN reconstructs the underlying flat arrays.
 				// We verify their existence and content.
@@ -260,7 +259,7 @@ function runSchemaTests() {
 				expect(retrievedData.formulas_formulaStarts.length).toBe(1)
 				expect(retrievedData.formulas_formulaLengths.length).toBe(1)
 
-				ECS.destroyEntity(entityId)
+				ecs.destroyEntityImmediate(entityId)
 			})
 		}
 	})
@@ -300,11 +299,11 @@ function runSchemaTests() {
 		})
 
 		it('should create and retrieve an entity with a dynamically registered component', () => {
-			const entityId = ecs.createEntity({ dynamicHealth: { current: 42, max: 100 } })
-			const data = ecs.getComponent(entityId, 'dynamicHealth')
+			const entityId = ecs.createEntityImmediate({ dynamicHealth: { current: 42, max: 100 } })
+			const data = ecs.getComponentByName(entityId, 'dynamicHealth')
 			expect(data.current).toBe(42)
 			expect(data.max).toBe(100)
-			ecs.destroyEntity(entityId)
+			ecs.destroyEntityImmediate(entityId)
 		})
 	})
 

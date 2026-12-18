@@ -1,7 +1,8 @@
 const { eventEmitter } = await import(`@core/Classes/EventEmitter.js`)
+const ecs = await import('@core/ecs.js')
 
 const { engine } = await import(`@client/Engine.js`)
-const { ecs } = engine.getManagers()
+
 
 const { uiManager, inputManager } = engine.getManagers()
 

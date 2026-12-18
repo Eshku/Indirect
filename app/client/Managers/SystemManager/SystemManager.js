@@ -35,8 +35,6 @@ export class SystemManager {
 	async init(engine) {
 		this.entityCommandBuffer = entityCommandBuffer
 
-		this.systemTimings = {}
-
 		// --- Persistent System ID Mapping ---
 		this.systemIdCounter = 0
 		this.systemNameToId = new Map()
@@ -53,10 +51,6 @@ export class SystemManager {
 		this.prefabManager = engine.prefabManager
 		this.workerManager = engine.workerManager
 		this.entityMaskManager = engine.entityMaskManager
-
-		this.app = engine.gameManager.getApp()
-		this.renderer = this.app.renderer
-		this.ticker = this.app.ticker
 
 		this.entityCommandBuffer.init(engine)
 
@@ -75,11 +69,32 @@ export class SystemManager {
 		this._assignAllIdsFromNames(systemNames, kernelNames)
 		this._createIdObjects()
 
+		// Cache system file tree for Phase 2 imports in initAll().
+		this._systemFileTree = systemFileTree
+
+		// Load kernels (independent of system imports, can run in init).
+		const { loadedModules: kernelModules, kernelCode } = await loadAllKernels(kernelFileTree)
+		kernelRegistry.registerKernelModules(kernelModules, kernelCode, this.workerManager)
+
+		// Register the execution context buffer for workers.
+		this.workerManager.addInitialResource('executionContextSAB', executionContext.getBuffer())
+
+		await this.scheduler.init(engine)
+	}
+
+	/**
+	 * Finalizes setup right before the game loop starts.
+	 *
+	 * Imports active system modules (now that singletons are registered), finalizes the
+	 * task registry, builds per-task contexts, and broadcasts initial context data to workers.
+	 */
+	async initAll() {
 		// --- Phase 2: Module Loading (in config order) ---
 		// Build a name -> { category, moduleName } lookup so we import files in the
 		// exact order declared by systemConfig (base execution order) and skip any
 		// file not listed (inactive). Import order x in-file declaration order is the
 		// deterministic base order consumed by the TaskDependencyResolver.
+		const systemFileTree = this._systemFileTree ?? (await window.electronAPI.getSystemTree())
 		const fileLookup = new Map()
 		for (const category in systemFileTree) {
 			for (const moduleName of systemFileTree[category]) {
@@ -101,28 +116,15 @@ export class SystemManager {
 			systemRegistry.registerSystemModule(entry.moduleName, module)
 		}
 
-		const { loadedModules: kernelModules, kernelCode } = await loadAllKernels(kernelFileTree)
-
-		kernelRegistry.registerKernelModules(kernelModules, kernelCode, this.workerManager)
-
 		// System files self-register tasks via ecs.registerTask as a side effect of the
-		// import loop above (a "system" file is a container for one or more tasks).
-		// Kernels are registered above, so we can now resolve kernel ids and build contexts.
+		// import loop above. Now that all modules are loaded, finalize the registry.
 		taskRegistry.finalize()
 		this.taskContexts = taskRegistry.buildTaskContexts()
 
-		// Register the execution context buffer for workers.
-		this.workerManager.addInitialResource('executionContextSAB', executionContext.getBuffer())
+		// Pre-allocate per-frame task timing objects for all known task IDs so the
+		// Scheduler's record path is zero-allocation.
+		this.scheduler.initTaskTimings(taskRegistry.nextTaskId - 1)
 
-		await this.scheduler.init(engine)
-	}
-
-	/**
-	 * Finalizes setup right before the game loop starts.
-	 *
-	 * Broadcast initial per-task context data to the workers.
-	 */
-	async initAll() {
 		// Send the initial, static per-task context data to the workers.
 		this.workerManager.broadcastInitialTaskContexts()
 	}
@@ -165,14 +167,16 @@ export class SystemManager {
 	}
 
 	/**
-	 * Clears the system timings object. Called by the Scheduler once per frame.
+	 * Retrieves the current per-frame task timing map from the Scheduler.
+	 * Keyed by numeric task ID -> { [JOB_TYPE.MAIN]: number, [JOB_TYPE.KERNEL]: number, total: number }.
+	 * @returns {{ [taskId: number]: { main: number, kernel: number, total: number } }}
 	 */
-	clearSystemTimings() {
-		this.systemTimings = {}
+	getTaskTimings() {
+		return this.scheduler.getTaskTimings()
 	}
 
 	/**
-	 * Assigns persistent, unique integer IDs to every system and kernel NAME.
+	 * Retrieves an object mapping all registered system names to their numeric IDs.
 	 * @param {string[]} systemNames
 	 * @param {string[]} kernelNames
 	 * @private
@@ -238,29 +242,6 @@ export class SystemManager {
 	getSystemById(systemId) {
 		const systemName = this.idToSystemName.get(systemId)
 		return systemName ? systemRegistry.getSystemModule(systemName) : undefined
-	}
-
-	/**
-	 * Records the execution time for a specific part of a system's logic.
-	 * This is called by the Scheduler after a job completes.
-	 * @param {number | string} systemIdOrName - The ID of the system, or name for pseudo-systems.
-	 * @param {number|'total'} jobType - The type of job, from the JOB_TYPE enum or 'total'.
-	 * @param {number} duration - The execution time in milliseconds.
-	 */
-	recordSystemTiming(systemIdOrName, jobType, duration) {
-		const timings = this.systemTimings[systemIdOrName] || { update: 0, schedule: 0, process: 0, total: 0 }
-
-		// JOB_TYPE.UPDATE = 0, .KERNEL = 1, .PROCESS = 2. KERNEL is used for schedule() timing.
-		const JOB_TYPE_NAMES = { 0: 'update', 1: 'schedule', 2: 'process' }
-		const jobTypeName = JOB_TYPE_NAMES[jobType]
-
-		if (jobTypeName) {
-			timings[jobTypeName] += duration
-		}
-
-		// All valid durations contribute to the system's total time for the frame.
-		timings.total += duration
-		this.systemTimings[systemIdOrName] = timings
 	}
 
 	/**

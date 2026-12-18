@@ -1,4 +1,5 @@
 import { entityStore, MAX_CHUNKS, MASK_PARTS } from '../EntityManager/EntityManager.js'
+import { componentBitFlags } from '../ComponentManager/ComponentSchema.js'
 import { computeResizeCapacity } from '../../Core/ResizeStrategy.js'
 const { archetypeMatches } = await import(`../../Core/ArchetypeMatcher.js`)
 import { radixSort3x64 } from '../../Core/Algorithms/RadixSorter/specialized.js'
@@ -6,8 +7,8 @@ const { getConstantsForProperty } = await import(`@managers/ComponentManager/Com
 
 /* Turns O(N) problems into O(K) problems (where K is the count of relevant entities). */
 
-//! only useful when need to filter out small subset, bypassing archetype churn,
-//! where ~<10% entities needs to be processed.
+// only useful when need to filter out small subset, bypassing archetype churn,
+// where ~<10% entities needs to be processed.
 
 //! Make part of query as enabled:[componentID]? but then who "turns off the lights?" check each time we disable? nah.
 //! so many fun things could be applied only for entity-level iterations, yet they do not allow chunk-level optimizations.
@@ -319,14 +320,14 @@ export class EntityMaskManager {
 			rule.with = new BigUint64Array(MASK_PARTS)
 			for (const id of ruleDef.with) {
 				const partIndex = Math.floor(id / 64)
-				rule.with[partIndex] |= 1n << BigInt(id % 64)
+				rule.with[partIndex] |= componentBitFlags[id]
 			}
 		}
 		if (ruleDef.without) {
 			rule.without = new BigUint64Array(MASK_PARTS)
 			for (const id of ruleDef.without) {
 				const partIndex = Math.floor(id / 64)
-				rule.without[partIndex] |= 1n << BigInt(id % 64)
+				rule.without[partIndex] |= componentBitFlags[id]
 			}
 		}
 		return rule

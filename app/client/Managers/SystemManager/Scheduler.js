@@ -1,4 +1,4 @@
-const { Kernel } = await import(`@managers/WorkerManager/Kernel.js`)
+const kernel = await import(`@core/kernel.js`)
 const { entityStore, MAX_COMPONENTS, MAX_CHUNK_CAPACITY } = await import(`@managers/EntityManager/EntityManager.js`)
 import { DIRTY_HISTORY_LENGTH } from '../ComponentManager/ComponentSchema.js'
 import { TaskWriter } from './TaskWriter.js'
@@ -50,6 +50,8 @@ import { executionContext } from '@core/ExecutionContext.js'
  * simplicity (no juggling private => public storage, no publishing),
  * native self load-balancing (does not matter if initial load is balanced, all jobs are discoverable)
  * and cache locality - initial push does not have to be interleaved.
+ * 
+ * Careful with name collisions with Task Scheduling Web API, currently assigned to SystemManager class instance only.
  *
  */
 export class Scheduler {
@@ -67,7 +69,7 @@ export class Scheduler {
 		this.dependentsView = null
 		this.frameState = null
 
-		// --- Frame Loop State (absorbed from the retired GameLoop) ---
+		// --- Frame Loop State
 		// The Scheduler is now the sole owner of the frame loop: time management,
 		// frequency-group orchestration, rendering, and command-buffer barriers.
 		// The global version counter is incremented before each group execution.
@@ -178,6 +180,23 @@ export class Scheduler {
 		this.perFrameContext = null
 		this.nextDistributeThread = 1 // For round-robin distribution, starts at worker 1.
 		this.hasParallelJobs = false // Per-execution flag
+
+		// --- Per-frame task timing state ---
+		// Keyed by numeric task ID -> { [JOB_TYPE.MAIN]: 0, [JOB_TYPE.KERNEL]: 0, total: 0 }.
+		// Task IDs start at 1; ID 0 is reserved for the Entity Command Buffer sentinel.
+		// Pre-allocated in initTaskTimings(); reset in place each frame
+		this.taskTimings = {}
+	}
+
+	/**
+	 * Increments and returns the global version counter.
+	 * Used by immediate-mode (debug) operations to timestamp mutations outside
+	 * the normal frame/group execution cycle.
+	 * @returns {number} The incremented global version.
+	 */
+	generateImmediateVersion() {
+		this.globalVersion++
+		return this.globalVersion
 	}
 
 	async init(engine) {
@@ -226,7 +245,8 @@ export class Scheduler {
 
 		// Create and initialize an instance of the parallel API for the main thread.
 		// Make the parallel API globally available for kernels running on the main thread.
-		self.kernel = new Kernel({ entityStore })
+		kernel.init({ entityStore })
+		self.kernel = kernel
 		// The main thread's deque is the first one in the array.
 		this.mainThreadDeque = this.allDeques[0]
 
@@ -240,9 +260,8 @@ export class Scheduler {
 			getScratchBuffer: () => this.mainThreadScratchBuffer,
 		}
 
-		// --- Frame Loop References (absorbed from the retired GameLoop) ---
-		this.app = this.systemManager.app
-		this.renderer = this.systemManager.renderer
+		this.app = engine.gameManager.getApp()
+		this.renderer = this.app.renderer
 
 		// The Scheduler owns a single reusable TaskWriter for partitioner pre-passes.
 		this.taskWriter = new TaskWriter()
@@ -290,9 +309,60 @@ export class Scheduler {
 	}
 
 	/**
+	 * Records the execution time for a specific part of a task's logic.
+	 * Called by _executeJob after each job completes and by _flushCommandBuffer.
+	 * Timing objects are pre-allocated via initTaskTimings(), so this is zero-allocation.
+	 * @param {number} taskId - The numeric task ID (0 = Entity Command Buffer sentinel).
+	 * @param {number} jobType - JOB_TYPE.MAIN or JOB_TYPE.KERNEL.
+	 * @param {number} duration - Execution time in milliseconds.
+	 */
+	recordTaskTiming(taskId, jobType, duration) {
+		const timings = this.taskTimings[taskId]
+		if (!timings) {
+			console.warn(`[Scheduler] recordTaskTiming: unknown task ID ${taskId}.`)
+			return
+		}
+		timings[jobType] += duration
+		timings.total += duration
+	}
+
+	/**
+	 * Returns the current per-frame task timing map.
+	 * Keyed by numeric task ID -> { [JOB_TYPE.MAIN]: number, [JOB_TYPE.KERNEL]: number, total: number }.
+	 * @returns {{ [taskId: number]: { main: number, kernel: number, total: number } }}
+	 */
+	getTaskTimings() {
+		return this.taskTimings
+	}
+
+	/**
+	 * Pre-allocates timing objects for all known task IDs plus the ECB sentinel (0).
+	 * Called once after taskRegistry.finalize() so the per-frame record path is zero-allocation.
+	 * @param {number} maxTaskId - The highest assigned task ID (taskRegistry.nextTaskId - 1).
+	 */
+	initTaskTimings(maxTaskId) {
+		this.taskTimings[0] = { [JOB_TYPE.MAIN]: 0, [JOB_TYPE.KERNEL]: 0, total: 0 }
+		for (let id = 1; id <= maxTaskId; id++) {
+			this.taskTimings[id] = { [JOB_TYPE.MAIN]: 0, [JOB_TYPE.KERNEL]: 0, total: 0 }
+		}
+	}
+
+	/**
+	 * Resets all per-frame timing counters in place. Called once per frame at loop finalization.
+	 * Reuses the pre-allocated timing objects.
+	 */
+	resetTaskTimings() {
+		for (const taskIdStr in this.taskTimings) {
+			const t = this.taskTimings[taskIdStr]
+			t[JOB_TYPE.MAIN] = 0
+			t[JOB_TYPE.KERNEL] = 0
+			t.total = 0
+		}
+	}
+
+	/**
 	 * Starts the main frame loop.
 	 * This loop manages a fixed timestep for gameplay logic and variable updates for other systems.
-	 * (Absorbed from the retired GameLoop.)
 	 */
 	start() {
 		this.app.stop()
@@ -583,7 +653,7 @@ export class Scheduler {
 		// --- 6. Post-Execution Frame Finalization ---
 
 		// Reset per-frame timing data for the next frame.
-		this.systemManager.clearSystemTimings()
+		this.resetTaskTimings()
 
 		this._animationFrameId = requestAnimationFrame(this._loop)
 	}
@@ -600,7 +670,7 @@ export class Scheduler {
 		// Immediately after flushing, broadcast the structural changes to workers.
 		// This ensures workers have the latest world state before any new jobs are scheduled.
 		this.workerManager.broadcastDeltas()
-		this.systemManager.recordSystemTiming('Entity Command Buffer', 'total', cbEndTime - cbStartTime)
+		this.recordTaskTiming(0, JOB_TYPE.MAIN, cbEndTime - cbStartTime)
 	}
 
 	/**
@@ -1115,11 +1185,7 @@ export class Scheduler {
 
 		const endTime = performance.now()
 		const duration = endTime - startTime
-		this.systemManager.recordSystemTiming(
-			task ? task.name : taskId,
-			jobType === JOB_TYPE.KERNEL ? 'kernel' : 'main',
-			duration,
-		)
+		this.recordTaskTiming(taskId, jobType, duration)
 
 		// After "execution", process the job's dependents.
 		this._processDependents(jobId, threadId, frameId)

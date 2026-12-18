@@ -86,8 +86,6 @@ export class ComponentManager {
 		this.componentConstants = Schema.componentConstants
 		this.compiledDefaults = Schema.compiledDefaults
 
-		this._cachedComponentsObject = null
-		this.EMPTY_BITMASK = 0n
 		const componentModules = await loadAllComponents()
 
 		this.entityManager = ecs.entityManager
@@ -125,13 +123,10 @@ export class ComponentManager {
 			Schema.setNextComponentTypeID(typeID + 1)
 
 			Schema.componentNames[typeID] = componentName
-			Schema.componentBitFlags[typeID] = 1n << BigInt(typeID)
+			Schema.componentBitFlags[typeID] = 1n << BigInt(typeID % 64)
 			this._parseAndStoreSchema(componentName, schema, typeID)
 
 			Schema.componentNameToTypeID.set(lowerCaseName, typeID)
-
-			this._cachedComponentsObject = null
-			this._cachedTypeIDsObject = null
 		}
 	}
 
@@ -170,36 +165,12 @@ export class ComponentManager {
 	}
 
 	/**
-	 * Retrieves an object containing all registered component constants (enums, bitmasks),
-	 * keyed by their component names. This is a developer convenience. For more targeted
-	 * access, use `getConstantsFor(componentName)`.
-	 * @returns {Object.<string, object>} An object mapping component names to their full constants object.
-	 */
-	getComponentConstants() {
-		if (this._cachedComponentsObject) {
-			return this._cachedComponentsObject
-		}
-
-		this._cachedComponentsObject = {}
-		for (let i = 0; i < Schema.nextComponentTypeID; i++) {
-			const name = Schema.componentNames[i];
-			if (name) {
-				this._cachedComponentsObject[name] = this.componentConstants[i];
-			}
-		}
-		return Object.freeze(this._cachedComponentsObject);
-	}
-
-	/**
 	 * Retrieves an object mapping all registered component names to their numeric type IDs.
 	 * This is ideal for destructuring in a system's constructor for clean, cached access.
-	 * e.g., `const { Position, Velocity } = this.componentManager.getTypeIDs();`
+	 * e.g., `const { position, velocity } = this.componentManager.getTypeIDs();`
 	 * @returns {Object.<string, number>} An object mapping component names to their type IDs.
 	 */
 	getTypeIDs() {
-		if (this._cachedTypeIDsObject) {
-			return this._cachedTypeIDsObject
-		}
 		const idMap = {}
 		for (let i = 0; i < Schema.nextComponentTypeID; i++) {
 			const name = Schema.componentNames[i]
@@ -207,8 +178,7 @@ export class ComponentManager {
 				idMap[name] = i
 			}
 		}
-		this._cachedTypeIDsObject = Object.freeze(idMap)
-		return this._cachedTypeIDsObject
+		return idMap
 	}
 
 	/**
@@ -237,6 +207,22 @@ export class ComponentManager {
 		return Array.from(typeIDs).map(id => Schema.componentNames[id])
 	}
 
+	/**
+	 * Creates a typed array buffer of the given type and length.
+	 * Type is resolved via TYPED_ARRAY_MAP (e.g. 'u32', 'f32', 'i32', 'f64', 'u16', 'i16', 'u8', 'i8').
+	 * @param {string} type - TypedArray type name keyed in TYPED_ARRAY_MAP.
+	 * @param {number} length - Number of elements.
+	 * @returns {TypedArray}
+	 */
+	createBuffer(type, length) {
+		const Constructor = Schema.TYPED_ARRAY_MAP[type]
+		if (!Constructor) {
+			throw new Error(
+				`ComponentManager.createBuffer: Unknown type '${type}'. Available: ${Object.keys(Schema.TYPED_ARRAY_MAP).join(', ')}`,
+			)
+		}
+		return new Constructor(length)
+	}
 }
 
 export const componentManager = new ComponentManager()

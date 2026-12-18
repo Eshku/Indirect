@@ -1,17 +1,6 @@
 const { engine } = await import(`@client/Engine.js`)
-const { ecs } = engine.getManagers()
+const ecs = await import('@core/ecs.js')
 
-import {
-	getQuery,
-	getComponentData,
-	getEntities,
-	getMaskId,
-	createScratchBuffer,
-	getIndicesFromMask,
-	isBitSet,
-	markEntityDirty,
-	markComponentDirty,
-} from '@core/systemAPI.js'
 
 const { areaOfEffectDamage, position, damage, damageable, damageCollisionBuffer, collisionLayer, lifecycleState } =
 	ecs.getComponentIDs()
@@ -20,7 +9,7 @@ const LIFECYCLE = ecs.getConstantsForProperty(lifecycleState, 'state')
 
 const MAX_AOE_RESULTS = 256
 
-const aoeQuery = getQuery({
+const aoeQuery = ecs.getQuery({
 	with: [areaOfEffectDamage, position, damage, lifecycleState],
 })
 
@@ -31,8 +20,8 @@ const gridQueryResult = {
 	chunkIds: new Uint16Array(MAX_AOE_RESULTS),
 	entityIndices: new Uint16Array(MAX_AOE_RESULTS),
 }
-let isActiveMaskId = getMaskId('isActive')
-let scratchBuffer = createScratchBuffer()
+let isActiveMaskId = ecs.getMaskId('isActive')
+let scratchBuffer = ecs.createScratchBuffer()
 // -- reactive tracking --
 const modifiedBufferChunks = new Set()
 
@@ -51,11 +40,11 @@ ecs.registerTask({
 		const aoeChunkIds = aoeQuery.getChunks()
 		for (let i = 0; i < aoeChunkIds.length; i++) {
 			const chunkId = aoeChunkIds[i]
-			const aoeEntities = getEntities(chunkId)
-			const aoePositions = getComponentData(chunkId, position)
-			const aoeDatas = getComponentData(chunkId, areaOfEffectDamage)
+			const aoeEntities = ecs.getEntities(chunkId)
+			const aoePositions = ecs.getComponentData(chunkId, position)
+			const aoeDatas = ecs.getComponentData(chunkId, areaOfEffectDamage)
 
-			const activeAoeCount = getIndicesFromMask(isActiveMaskId, chunkId, scratchBuffer)
+			const activeAoeCount = ecs.getIndicesFromMask(isActiveMaskId, chunkId, scratchBuffer)
 			for (let j = 0; j < activeAoeCount; j++) {
 				const indexInChunk = scratchBuffer[j]
 
@@ -77,12 +66,12 @@ ecs.registerTask({
 
 					if (targetId === aoeEntityId) continue
 
-					if (!isBitSet(isActiveMaskId, targetChunkId, targetIndexInChunk)) continue
+					if (!ecs.isBitSet(isActiveMaskId, targetChunkId, targetIndexInChunk)) continue
 
-					if (!getComponentData(targetChunkId, damageable)) continue
-					if (!getComponentData(targetChunkId, damageCollisionBuffer)) continue
+					if (!ecs.getComponentData(targetChunkId, damageable)) continue
+					if (!ecs.getComponentData(targetChunkId, damageCollisionBuffer)) continue
 
-					const targetLayers = getComponentData(targetChunkId, collisionLayer)
+					const targetLayers = ecs.getComponentData(targetChunkId, collisionLayer)
 					const targetGroup = 1 << (targetLayers.group[targetIndexInChunk] - 1)
 					if (!(targetGroup & mask)) continue
 
@@ -94,18 +83,19 @@ ecs.registerTask({
 		}
 
 		for (const chunkId of modifiedBufferChunks) {
-			markComponentDirty(chunkId, damageCollisionBuffer)
+			ecs.markComponentDirty(chunkId, damageCollisionBuffer)
 		}
 	},
 })
 
 function writeToDamageBuffer(chunkId, indexInChunk, damagerId) {
-	const buffers = getComponentData(chunkId, damageCollisionBuffer)
+	const buffers = ecs.getComponentData(chunkId, damageCollisionBuffer)
 	const count = buffers.count[indexInChunk]
 	if (count >= 8) return
 
 	buffers[`event${count}`][indexInChunk] = damagerId
 	buffers.count[indexInChunk]++
-	markEntityDirty(chunkId, indexInChunk, damageCollisionBuffer)
+	ecs.markEntityDirty(chunkId, indexInChunk, damageCollisionBuffer)
 	modifiedBufferChunks.add(chunkId)
 }
+

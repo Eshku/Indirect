@@ -1,6 +1,6 @@
 const { engine } = await import(`@client/Engine.js`)
-const { ecs, testManager } = engine.getManagers()
-const { entityManager } = ecs
+const ecs = await import('@core/ecs.js')
+const { testManager, entityManager } = engine.getManagers()
 
 const { describe, it, expect } = await import(`@managers/TestManager/TestAPI.js`)
 
@@ -45,7 +45,7 @@ function runGenerationalEntityTests() {
 
 		it('Step 1: should create an initial entity and verify its generation is 0', () => {
 			// We assume the ECS is in a clean state, so the first entity will get the first available index.
-			firstEntityId = ecs.createEntity({ position: { x: 1 } })
+			firstEntityId = ecs.createEntityImmediate({ position: { x: 1 } })
 			const { index, generation, placeholder } = logEntityId(firstEntityId, 'Create Entity A')
 			firstEntityIndex = index
 			firstEntityGeneration = generation
@@ -60,7 +60,7 @@ function runGenerationalEntityTests() {
 
 		it('Step 2: should destroy the entity, making its ID inactive', () => {
 			console.log(`[Action] Destroying Entity A (ID: ${firstEntityId})`)
-			const destroyed = ecs.destroyEntity(firstEntityId)
+			const destroyed = ecs.destroyEntityImmediate(firstEntityId)
 
 			expect(destroyed).toBe(true)
 			expect(entityManager.isEntityActive(firstEntityId)).toBe(false)
@@ -69,7 +69,7 @@ function runGenerationalEntityTests() {
 		it('Step 3: should create a new entity that reuses the index with an incremented generation', () => {
 			// The index from the destroyed entity 'A' is now in the free pool.
 			// The next created entity should recycle it.
-			const recycledEntityId = ecs.createEntity({ position: { x: 2 } })
+			const recycledEntityId = ecs.createEntityImmediate({ position: { x: 2 } })
 			const {
 				index: recycledEntityIndex,
 				generation: recycledEntityGeneration,
@@ -84,12 +84,12 @@ function runGenerationalEntityTests() {
 			expect(placeholder).toBe(0)
 
 			// Cleanup for the next test.
-			ecs.destroyEntity(recycledEntityId)
+			ecs.destroyEntityImmediate(recycledEntityId)
 		})
 
 		it('Step 4: should correctly handle multiple creation/destruction cycles', () => {
 			// This test ensures the generation counter increments correctly over multiple cycles on the same index.
-			const entityC_ID = ecs.createEntity({ position: { x: 3 } })
+			const entityC_ID = ecs.createEntityImmediate({ position: { x: 3 } })
 			const { index: entityC_Index, generation: entityC_Generation } = logEntityId(entityC_ID, 'Create Entity C')
 
 			// This should reuse the index from the entity destroyed in the previous test.
@@ -97,53 +97,53 @@ function runGenerationalEntityTests() {
 			// The generation should now be 2 (0 -> 1 -> 2).
 			expect(entityC_Generation).toBe(firstEntityGeneration + 2)
 
-			ecs.destroyEntity(entityC_ID)
+			ecs.destroyEntityImmediate(entityC_ID)
 			console.log(`[Action] Destroying Entity C (ID: ${entityC_ID})`)
 
-			const entityD_ID = ecs.createEntity({ position: { x: 4 } })
+			const entityD_ID = ecs.createEntityImmediate({ position: { x: 4 } })
 			const { generation: entityD_Generation } = logEntityId(entityD_ID, 'Create Entity D')
 
 			expect(entityD_Generation).toBe(firstEntityGeneration + 3)
 
-			ecs.destroyEntity(entityD_ID)
+			ecs.destroyEntityImmediate(entityD_ID)
 		})
 	})
 
 	describe('Generational Entity IDs (LIFO Recycling)', () => {
 		it('should recycle indices in Last-In, First-Out (LIFO) order', () => {
 			// --- 1. Setup: Create and destroy entities to populate the free list ---
-			const entity1 = ecs.createEntity({ position: { x: 1 } }) // index 1 (recycled), gen 4
-			const entity2 = ecs.createEntity({ position: { x: 2 } }) // index 2 (new), gen 0
-			const entity3 = ecs.createEntity({ position: { x: 3 } }) // index 3 (new), gen 0
+			const entity1 = ecs.createEntityImmediate({ position: { x: 1 } }) // index 1 (recycled), gen 4
+			const entity2 = ecs.createEntityImmediate({ position: { x: 2 } }) // index 2 (new), gen 0
+			const entity3 = ecs.createEntityImmediate({ position: { x: 3 } }) // index 3 (new), gen 0
 
 			const { index: index1, generation: gen1 } = logEntityId(entity1, 'LIFO Test: Create 1')
 			const { index: index2, generation: gen2 } = logEntityId(entity2, 'LIFO Test: Create 2')
 			const { index: index3, generation: gen3 } = logEntityId(entity3, 'LIFO Test: Create 3')
 
 			// Destroy in order: 2, then 3. The free list stack should be [1, 3, 2].
-			ecs.destroyEntity(entity2)
+			ecs.destroyEntityImmediate(entity2)
 			console.log(`[Action] Destroying LIFO Entity 2 (Index: ${index2})`)
-			ecs.destroyEntity(entity3)
+			ecs.destroyEntityImmediate(entity3)
 			console.log(`[Action] Destroying LIFO Entity 3 (Index: ${index3})`)
 
 			// --- 2. Verification: Create new entities and check recycled indices ---
 
 			// First new entity should recycle index 3 (last one destroyed).
-			const newEntityA = ecs.createEntity({ position: { x: 4 } })
+			const newEntityA = ecs.createEntityImmediate({ position: { x: 4 } })
 			const { index: newIndexA, generation: newGenA } = logEntityId(newEntityA, 'LIFO Test: Recycle A')
 			expect(newIndexA).toBe(index3)
 			expect(newGenA).toBe(gen3 + 1)
 
 			// Second new entity should recycle index 2.
-			const newEntityB = ecs.createEntity({ position: { x: 5 } })
+			const newEntityB = ecs.createEntityImmediate({ position: { x: 5 } })
 			const { index: newIndexB, generation: newGenB } = logEntityId(newEntityB, 'LIFO Test: Recycle B')
 			expect(newIndexB).toBe(index2)
 			expect(newGenB).toBe(gen2 + 1)
 
 			// --- 3. Cleanup ---
-			ecs.destroyEntity(entity1)
-			ecs.destroyEntity(newEntityA)
-			ecs.destroyEntity(newEntityB)
+			ecs.destroyEntityImmediate(entity1)
+			ecs.destroyEntityImmediate(newEntityA)
+			ecs.destroyEntityImmediate(newEntityB)
 		})
 	})
 

@@ -1,17 +1,6 @@
 const { engine } = await import(`@client/Engine.js`)
-const { ecs } = engine.getManagers()
+const ecs = await import('@core/ecs.js')
 
-import {
-	getQuery,
-	getComponentData,
-	getMaskId,
-	createScratchBuffer,
-	getIndicesFromMask,
-	clearBit,
-	setBit,
-	markEntityDirty,
-	markComponentDirty,
-} from '@core/systemAPI.js'
 
 const { lifetime, lifecycleState, visibility, tint } = ecs.getComponentIDs()
 
@@ -23,13 +12,13 @@ const DEATH_ANIMATION_DURATION = 0.25 // A short, snappy animation for effects f
  * them to the DYING state so a death animation can play).
  */
 
-const query = getQuery({
+const query = ecs.getQuery({
 	with: [lifetime, lifecycleState, visibility, tint],
 })
 
-let isActiveMaskId = getMaskId('isActive')
-let isDyingMaskId = getMaskId('isDying')
-let scratchBuffer = createScratchBuffer()
+let isActiveMaskId = ecs.getMaskId('isActive')
+let isDyingMaskId = ecs.getMaskId('isDying')
+let scratchBuffer = ecs.createScratchBuffer()
 
 ecs.registerTask({
 	name: 'Lifetime',
@@ -42,11 +31,11 @@ ecs.registerTask({
 
 		for (let i = 0; i < chunkIds.length; i++) {
 			const chunkId = chunkIds[i]
-			const lifetimes = getComponentData(chunkId, lifetime)
-			const states = getComponentData(chunkId, lifecycleState)
+			const lifetimes = ecs.getComponentData(chunkId, lifetime)
+			const states = ecs.getComponentData(chunkId, lifecycleState)
 			let wasChunkModified = false
 
-			const activeCount = getIndicesFromMask(isActiveMaskId, chunkId, scratchBuffer)
+			const activeCount = ecs.getIndicesFromMask(isActiveMaskId, chunkId, scratchBuffer)
 			for (let j = 0; j < activeCount; j++) {
 				const indexInChunk = scratchBuffer[j]
 				const newTime = Math.max(0, lifetimes.timer[indexInChunk] - deltaTime)
@@ -54,18 +43,19 @@ ecs.registerTask({
 
 				if (newTime <= 0) {
 					//  transition to DYING to trigger a death animation.
-					clearBit(isActiveMaskId, chunkId, indexInChunk)
-					setBit(isDyingMaskId, chunkId, indexInChunk)
+					ecs.clearBit(isActiveMaskId, chunkId, indexInChunk)
+					ecs.setBit(isDyingMaskId, chunkId, indexInChunk)
 					states.state[indexInChunk] = LIFECYCLE.DYING
 					states.timer[indexInChunk] = DEATH_ANIMATION_DURATION
 					states.duration[indexInChunk] = DEATH_ANIMATION_DURATION
-					markEntityDirty(chunkId, indexInChunk, lifecycleState)
+					ecs.markEntityDirty(chunkId, indexInChunk, lifecycleState)
 					wasChunkModified = true
 				}
 			}
 			if (wasChunkModified) {
-				markComponentDirty(chunkId, lifecycleState)
+				ecs.markComponentDirty(chunkId, lifecycleState)
 			}
 		}
 	},
 })
+

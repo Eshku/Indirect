@@ -1,5 +1,5 @@
 const { entityStore } = await import(`@managers/EntityManager/EntityManager.js`)
-import { DIRTY_HISTORY_LENGTH } from '../ComponentManager/ComponentSchema.js'
+import { DIRTY_HISTORY_LENGTH, componentBitFlags } from '../ComponentManager/ComponentSchema.js'
 const { archetypeMatches } = await import(`../../Core/ArchetypeMatcher.js`)
 import { executionContext } from '@core/ExecutionContext.js'
 
@@ -18,8 +18,7 @@ export class Query {
 				)
 			}
 			const partIndex = Math.floor(typeID / 64)
-			const bitInPart = typeID % 64
-			mask[partIndex] |= 1n << BigInt(bitInPart)
+			mask[partIndex] |= componentBitFlags[typeID]
 		}
 		return mask
 	}

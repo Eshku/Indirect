@@ -1,5 +1,6 @@
 import { engine } from '@client/Engine.js'
-const { ecs, testManager } = engine.getManagers()
+const ecs = await import('@core/ecs.js')
+const { testManager } = engine.getManagers()
 
 const { describe, it, expect } = await import(`@managers/TestManager/TestAPI.js`)
 
@@ -9,7 +10,6 @@ const { describe, it, expect } = await import(`@managers/TestManager/TestAPI.js`
  * Covers single push, atomic push, batch push, atomic batch push, capacity
  * limits, clear() semantics, and the missing-property stale-data behavior.
  */
-
 
 //! No parallel tests yet, not fully implemented.
 

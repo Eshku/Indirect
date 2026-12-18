@@ -1,5 +1,6 @@
 const { engine } = await import(`@client/Engine.js`)
-const { ecs } = engine.getManagers()
+const ecs = await import('@core/ecs.js')
+
 const { gameManager, layerManager } = engine.getManagers()
 
 /**

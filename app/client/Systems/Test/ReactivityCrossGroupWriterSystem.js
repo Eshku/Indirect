@@ -1,16 +1,6 @@
 const { engine } = await import(`@client/Engine.js`)
-const { ecs } = engine.getManagers()
+const ecs = await import('@core/ecs.js')
 
-import {
-	createScratchBuffer,
-	getQuery,
-	compile,
-	instantiateSilent,
-	getComponentData,
-	markEntityDirty,
-	markComponentDirty,
-	getDirty,
-} from '@core/systemAPI.js'
 
 const { reactivityComponent, reactivityTarget } = ecs.getComponentIDs()
 
@@ -20,18 +10,18 @@ const { reactivityComponent, reactivityTarget } = ecs.getComponentIDs()
  */
 
 let hasWritten = false
-let scratchBuffer = createScratchBuffer()
+let scratchBuffer = ecs.createScratchBuffer()
 
-const testQuery = getQuery({ with: [reactivityTarget, reactivityComponent] })
+const testQuery = ecs.getQuery({ with: [reactivityTarget, reactivityComponent] })
 let testPayload = null
 let testEntityId = null
 const initialValue = 1
 const valueToAssign = 2
-const reactiveQuery = getQuery({
+const reactiveQuery = ecs.getQuery({
 	with: [reactivityTarget, reactivityComponent],
 	modified: [reactivityComponent],
 })
-let entityLocation = null
+let entityLocation = { archetypeId: 0, chunkId: 0, indexInChunk: 0 }
 
 ecs.registerTask({
 	name: 'ReactivityCrossGroupWriter Init',
@@ -40,16 +30,16 @@ ecs.registerTask({
 	function: () => {
 		hasWritten = false
 
-		testPayload = compile({
+		testPayload = ecs.compile({
 			reactivityTarget: {},
 			reactivityComponent: { value: 1 },
 		})
 
-		testEntityId = instantiateSilent(testPayload, 1)
+		testEntityId = ecs.createEntitySilent(testPayload, 1)
 
 		// Use the new silent creation method to avoid triggering reactivity on creation.
 		// This ensures the test only validates the manual dirty marking in the update task.
-		testEntityId = ecs.createEntitySilent({
+		testEntityId = ecs.createEntitySilentImmediate({
 			reactivityTarget: {}, // Tag to easily find this entity
 			reactivityComponent: { value: initialValue },
 		})
@@ -61,19 +51,17 @@ ecs.registerTask({
 	frequency: 'logic',
 	type: 'main_thread',
 	function: ({ lastVersion, currentVersion, frameCounter }) => {
-		entityLocation = ecs.getEntityLocation(testEntityId)
-
-		if (!entityLocation) return // Wait for entity to be fully initialized
+		if (!ecs.getEntityLocation(testEntityId, entityLocation)) return // Wait for entity to be fully initialized
 
 		const { chunkId, indexInChunk } = entityLocation
-		const reactivity = getComponentData(chunkId, reactivityComponent)
+		const reactivity = ecs.getComponentData(chunkId, reactivityComponent)
 
 		if (!hasWritten) {
 			reactivity.value[indexInChunk] = valueToAssign // Increment value to ensure a change
 			// With the "Global Version" model, we mark with the currentVersion.
 			// This is visible to subsequent systems in the same group and subsequent groups in the same frame.
-			markEntityDirty(chunkId, indexInChunk, reactivityComponent, currentVersion)
-			markComponentDirty(chunkId, reactivityComponent, currentVersion)
+			ecs.markEntityDirty(chunkId, indexInChunk, reactivityComponent, currentVersion)
+			ecs.markComponentDirty(chunkId, reactivityComponent, currentVersion)
 			hasWritten = true
 			console.log(`%cWRITER LOGS:`, 'color: red; font-weight: bold;')
 			console.log(`Frame ${frameCounter}: Wrote value ${valueToAssign} and marked for Version ${currentVersion}`)
@@ -83,7 +71,7 @@ ecs.registerTask({
 			const changedChunks = reactiveQuery.getChunks()
 			console.log(`Detected chunks within same system (writer) (Broad Phase):`)
 			console.log(changedChunks)
-			const dirtyCount = getDirty(chunkId, reactivityComponent, scratchBuffer)
+			const dirtyCount = ecs.getDirty(chunkId, reactivityComponent, scratchBuffer)
 			console.log(`Detected entities within same system (writer) (Narrow Phase): ${dirtyCount}`)
 
 			//could also check quite frame there later.
@@ -91,3 +79,4 @@ ecs.registerTask({
 	},
 	writes: [reactivityComponent],
 })
+

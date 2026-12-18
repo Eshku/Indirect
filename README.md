@@ -16,7 +16,6 @@ Experimental, constantly changing. Expect breaking changes and bugs.
 
 - Thread safe everything that could \ should be thread safe.
 - Parallelize more stuffs.
-- Priority Queue
 - GPU compute tasks.
 - HMR
 - Dynamic Graph.
@@ -47,7 +46,7 @@ Long-term vision is to build a high-performance, **data-oriented**, and **parall
 - **Component**: Schema defining data layout for entities, within systems used as TypeID.
 - **Archetype**: All entities with same set of components belong to same archetype.
 - **[System](app/client/Systems)**: Module containing one or more **tasks** (registered via `ecs.registerTask`).
-- **[Kernel](app/client/Kernels)**: Pure function containing logic designed to be run in parallel on worker threads.
+ **[Kernel](app/client/Kernels)**: Pure function containing logic designed to be run in parallel on worker threads.
 - **[Manager](app/client/Managers)**: A class that owns a resource and provides an API to interact with it.
 
 ## Key Features
@@ -110,10 +109,10 @@ Used to find and iterate over groups of entities that possess a specific set of 
 
 **Querying for Entities**
 
-Queries are created at module scope via `getQuery` from `@core/systemAPI.js`. Task functions import the helpers they need:
+Queries are created at module scope via `getQuery` from `@core/ecs.js`. Task functions import the helpers they need:
 
 ```javascript
-import { getQuery, getComponentData, getChunkSize, getEntities } from '@core/systemAPI.js'
+import { getQuery, getComponentData, getChunkSize, getEntities } from '@core/ecs.js'
 
 const enemyQuery = getQuery({ with: [position, movementIntent] })
 
@@ -134,7 +133,7 @@ for (let i = 0; i < enemyChunkIds.length; i++) {
 }
 ```
 
-For a complete list of available methods, see `Query.js` and `@core/systemAPI.js`.
+For a complete list of available methods, see `Query.js` and `@core/ecs.js`.
 
 ### Parallelism: Tasks and Kernels
 
@@ -229,17 +228,29 @@ export function moveEnemiesKernel(chunkId, taskContext, kernelContext) {
 }
 ```
 
-**System API** (task functions import these directly from `@core/systemAPI.js`):
+**System API** (task functions import these directly from `@core/ecs.js`):
 
 All structural changes to entities (creation, deletion, adding/removing components) are deferred using an `EntityCommandBuffer`. Named helpers:
 
-- **`compile()`**: Creates a reusable binary payload from a object or prefab.
-- **`instantiate()`**: Queues creation of entities from a compiled payload.
+- **`compile()`**: Creates a reusable binary payload from an object or prefab name.
+- **`createEntity(payload, count, layer)` / `createEntitySilent()`**: Deferred creation via command buffer (placeholder ID, available after flush).
+- **`instantiate(payload, version)` / `instantiateSilent()`**: Instant creation — entity exists immediately with a real ID.
+- **`instantiateEntities(payload, count, version)` / `instantiateEntitiesSilent()`**: Instant bulk creation — N entities immediately.
 - **`addComponent()` / `setComponents()` / `removeComponent()` / `destroyEntity()`**: Command-buffer mutations.
 - **`getQuery()`**: Retrieves a cached query.
 - Mask/dirty helpers: `markComponentDirty`, `markEntityDirty`, `getDirty`, `getMaskId`, etc.
 
-`flush()` is TEST/DEBUG ONLY — real tasks rely on the Scheduler's per-group command-buffer barrier.
+`ecs.flush()` applies all deferred command buffer changes (called automatically by the Scheduler between frame groups; manual flush is available for tests and custom sync points).
+
+### Instant vs Deferred Creation
+
+Two creation APIs exist with different timing semantics:
+
+- **`ecs.instantiate(source, overrides?)`** — Immediate. Accepts a pre-compiled SoA payload, a prefab name (string), or a component data object. Executes synchronously via `EntityManager`, returning a real entity ID the caller can use in the same tick. Use when the entity must exist right away (e.g., init tasks reading entity location).
+- **`ecs.createEntity(payload, count, layer)`** — Deferred. Records a command buffer entry; returns a placeholder ID. The entity exists only after `flush()` runs. Use for normal frame updates where a one-frame delay is acceptable.
+
+Both `ecs.instantiate` variants accept a pre-compiled SoA payload from `payloadCompiler.compile()`, or a raw prefab name / component object that is compiled automatically. An optional `overrides` object can be passed as the last argument to override component values.
+
 
 ### Frame Lifecycle & Deferred Commands
 
@@ -270,24 +281,21 @@ Post-render and custom groups - not yet implemented.
 
 #### Command Buffer Execution Point
 
-All deferred commands recorded by tasks (e.g., `instantiate`, `addComponent`, `destroyEntity`) are executed automatically in a single batch **between the Logic Group and the Pre-Render Group**. This ensures that all structural changes from gameplay logic are completed before any rendering-related systems run.
+All deferred commands recorded by tasks (e.g., `createEntity`, `addComponent`, `destroyEntity`) are executed automatically in a single batch **between the Logic Group and the Pre-Render Group**. This ensures that all structural changes from gameplay logic are completed before any rendering-related systems run.
 
 ### Prefab Definitions
 
 Engine uses a **manifest-driven** approach for prefabs. A central manifest ([`prefabs.manifest.json`](app/client/Data/prefabs.manifest.json)) maps a human-readable `prefabName` to a `.json` file. This decouples game logic from the file system.
 
 ```javascript
-// Instantiate using a prefab name:
 const sword = ecs.instantiate('obsidian_sword', {
 	/* component overrides */
 })
 ```
 
-### Immediate-Mode API: `ecs` Object
+### Immediate API: `ecs` Object
 
-For debugging, testing, and setup, the global `ecs` object provides an immediate-mode API. These operations execute instantly and are less performant than using the deferred `commands` buffer inside systems. This API should not be used in performance-critical code.
-
-_Note: The immediate-mode API is subject to change as thread-safe and console-specific variants are developed._
+For debugging, testing, and setup, the global `ecs` object provides an immediate-mode API. These operations execute instantly and are less performant than using the deferred `commands` inside systems. This API should not be used in performance-critical code.
 
 **Getting Numeric IDs**
 
@@ -295,23 +303,39 @@ _Note: The immediate-mode API is subject to change as thread-safe and console-sp
 // Get a map of all component names to their numeric Type IDs.
 const { position, velocity } = ecs.getComponentIDs()
 
+// Get a numeric Type ID for a component by its string name.
+const positionId = ecs.getComponentTypeIDByName('position')
+
 // Get a map of kernel function names to their numeric IDs.
 const { pathfindingKernel } = ecs.getKernelIDs()
 ```
 
-**Immediate-Mode Commands** - slow path, meant for debug \ testing or anything where performance does not matter. Commands executed right away.
+**Immediate Commands** - slow path, meant for debug \ testing or anything where performance does not matter. Commands executed right away.
 
 ```javascript
-// Create an entity with components
-const newId = ecs.createEntity({ position: { x: 10, y: 20 } })
+// Create an entity with components (immediate):
+const newId = ecs.createEntityImmediate({ position: { x: 10, y: 20 } })
 
-// Add/remove components
-ecs.addComponent(newId, 'health', { value: 100 })
-ecs.removeComponent(newId, 'position')
+// Or compile a payload then create instantly via ecs:
+const payload = payloadCompiler.compile({ position: { x: 10, y: 20 } })
+const newId = ecs.instantiate(payload)
 
-// Destroy an entity or instantiate a prefab
-ecs.destroyEntity(newId)
-const sword = ecs.instantiate('obsidian_sword')
+// Add/remove components (immediate, string-based):
+ecs.addComponentImmediate(newId, 'health', { value: 100 })
+ecs.removeComponentImmediate(newId, 'position')
+
+// Set component data (immediate, string-based):
+ecs.setComponentImmediate(newId, 'health', { value: 50 })
+
+// Get component data (immediate, string-based):
+const health = ecs.getComponentByName(newId, 'health')
+
+// Check if entity has a component:
+ecs.hasComponentByName(newId, 'health')
+ecs.hasComponent(newId, healthId) // by numeric type ID
+
+// Destroy an entity (immediate):
+ecs.destroyEntityImmediate(newId)
 ```
 
 ### Dynamic Component Registration

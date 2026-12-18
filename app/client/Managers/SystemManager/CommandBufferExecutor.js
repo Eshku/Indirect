@@ -3,6 +3,7 @@ import { OpCodes } from './CommandOpcodes.js'
 import { PlaceholderMap } from './PlaceholderMap.js'
 import { SortKeyLayout, SortPhase } from './SortableCommandBuffer.js'
 import { MASK_PARTS, entityStore } from '../EntityManager/EntityManager.js'
+import { componentBitFlags } from '../ComponentManager/ComponentSchema.js'
 import { radixSort5x64 } from '../../Core/Algorithms/RadixSorter/specialized.js'
 import { computeResizeCapacity } from '../../Core/ResizeStrategy.js'
 
@@ -299,7 +300,7 @@ export class CommandBufferExecutor {
 			const opCode = opAndType >> 16
 
 			switch (opCode) {
-				case OpCodes.INSTANTIATE: {
+				case OpCodes.CREATE: {
 					const placeholderStartIndex = Number((key >> SortKeyLayout.ENTITY_INDEX_SHIFT) & 0xffffffffn)
 
 					const archetypeId = opAndType & 0xffff
@@ -316,7 +317,7 @@ export class CommandBufferExecutor {
 					)
 					break
 				}
-				case OpCodes.INSTANTIATE_SILENT: {
+				case OpCodes.CREATE_SILENT: {
 					const placeholderStartIndex = Number((key >> SortKeyLayout.ENTITY_INDEX_SHIFT) & 0xffffffffn)
 
 					const archetypeId = opAndType & 0xffff
@@ -432,6 +433,10 @@ export class CommandBufferExecutor {
 				this._processBulkRemoveComponent(opAndType, offsets[i], payloadReader, true)
 				continue
 			}
+			if (opCode === OpCodes.BULK_SET_COMPONENTS || opCode === OpCodes.BULK_SET_COMPONENTS_SILENT) {
+				// Data-only bulk: no archetype change, skip structural consolidation.
+				continue
+			}
 
 			const entityIndex = Number((key >> SortKeyLayout.ENTITY_INDEX_SHIFT) & 0xffffffffn)
 
@@ -480,13 +485,13 @@ export class CommandBufferExecutor {
 					const componentTypeId = subKey & 0x7fff
 					const partIndex = Math.floor(componentTypeId / 64)
 					isCurrentEntitySilent = false
-					this.modAddedComponentsMask[partIndex] |= 1n << BigInt(componentTypeId % 64)
+					this.modAddedComponentsMask[partIndex] |= componentBitFlags[componentTypeId]
 					break
 				}
 				case OpCodes.REMOVE_COMPONENT: {
 					const partIndex = Math.floor(typeId / 64)
 					isCurrentEntitySilent = false
-					this.modRemovedComponentsMask[partIndex] |= 1n << BigInt(typeId % 64)
+					this.modRemovedComponentsMask[partIndex] |= componentBitFlags[typeId]
 					break
 				}
 				case OpCodes.REMOVE_COMPONENTS: {
@@ -501,13 +506,13 @@ export class CommandBufferExecutor {
 						const componentTypeId = payloadReader.readU16()
 						const partIndex = Math.floor(componentTypeId / 64)
 						isCurrentEntitySilent = false
-						this.modRemovedComponentsMask[partIndex] |= 1n << BigInt(componentTypeId % 64)
+						this.modRemovedComponentsMask[partIndex] |= componentBitFlags[componentTypeId]
 					}
 					break
 				}
 				case OpCodes.REMOVE_COMPONENT_SILENT: {
 					const partIndex = Math.floor(typeId / 64)
-					this.modRemovedComponentsMask[partIndex] |= 1n << BigInt(typeId % 64)
+					this.modRemovedComponentsMask[partIndex] |= componentBitFlags[typeId]
 					break
 				}
 				case OpCodes.REMOVE_COMPONENTS_SILENT: {
@@ -521,7 +526,7 @@ export class CommandBufferExecutor {
 					for (let j = 0; j < count; j++) {
 						const componentTypeId = payloadReader.readU16()
 						const partIndex = Math.floor(componentTypeId / 64)
-						this.modRemovedComponentsMask[partIndex] |= 1n << BigInt(componentTypeId % 64)
+						this.modRemovedComponentsMask[partIndex] |= componentBitFlags[componentTypeId]
 					}
 					break
 				}
@@ -537,7 +542,7 @@ export class CommandBufferExecutor {
 				case OpCodes.ADD_COMPONENT_SILENT: {
 					const componentTypeId = subKey & 0x7fff
 					const partIndex = Math.floor(componentTypeId / 64)
-					this.modAddedComponentsMask[partIndex] |= 1n << BigInt(componentTypeId % 64)
+					this.modAddedComponentsMask[partIndex] |= componentBitFlags[componentTypeId]
 					break
 				}
 				case OpCodes.ADD_COMPONENTS_SILENT: {
@@ -662,7 +667,7 @@ export class CommandBufferExecutor {
 		for (let i = 0; i < componentIdCount; i++) {
 			const componentTypeId = reader.readU16()
 			const partIndex = Math.floor(componentTypeId / 64)
-			removedMask[partIndex] |= 1n << BigInt(componentTypeId % 64)
+			removedMask[partIndex] |= componentBitFlags[componentTypeId]
 		}
 
 		for (let j = 0; j < entityCount; j++) {
@@ -712,7 +717,7 @@ export class CommandBufferExecutor {
 		for (let i = 0; i < componentIdCount; i++) {
 			const componentTypeId = reader.readU16()
 			const partIndex = Math.floor(componentTypeId / 64)
-			removedMask[partIndex] |= 1n << BigInt(componentTypeId % 64)
+			removedMask[partIndex] |= componentBitFlags[componentTypeId]
 		}
 
 		for (let j = 0; j < entityCount; j++) {
@@ -820,6 +825,14 @@ export class CommandBufferExecutor {
 				continue
 			}
 			if (opCode === OpCodes.BULK_ADD_COMPONENTS_SILENT) {
+				this._processBulkDataWriteSilent(opAndType, payloadOffset, payloadReader, version)
+				continue
+			}
+			if (opCode === OpCodes.BULK_SET_COMPONENTS) {
+				this._processBulkDataWrite(opAndType, payloadOffset, payloadReader, version)
+				continue
+			}
+			if (opCode === OpCodes.BULK_SET_COMPONENTS_SILENT) {
 				this._processBulkDataWriteSilent(opAndType, payloadOffset, payloadReader, version)
 				continue
 			}

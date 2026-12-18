@@ -17,8 +17,6 @@ const MANAGER_INIT_ORDER = [
 	'PrefabManager',
 	'EventManager',
 
-	'ecs',
-
 	'SystemManager',
 
 	'UiManager',
@@ -30,6 +28,9 @@ const MANAGER_INIT_ORDER = [
 
 const { toCamelCase } = await import('@core/utils/stringUtils.js')
 const { SpatialHashGrid } = await import('@core/DataStructures/SpatialHashGrid.js')
+const ecs = await import('@core/ecs.js') 
+//! move to init if there is ever circular dependency issue potential.
+//! ideally should not be.
 
 export class Engine {
 	constructor() {
@@ -50,6 +51,10 @@ export class Engine {
 
 		// Initialize the registered managers in the correct order.
 		await this.initializeManagers()
+
+		// Expose the full ecs module namespace on window for console/dev access.
+		// gated behind dev flag in the future.
+		window.ECS = ecs
 	}
 
 	/**
@@ -152,8 +157,7 @@ export class Engine {
 		const { systemManager } = await import('@managers/SystemManager/SystemManager.js')
 		loadedManagers.set('SystemManager', systemManager)
 
-		const { ecs } = await import('@managers/EntityManager/ECS.js')
-		loadedManagers.set('ecs', ecs)
+		loadedManagers.set('ecs', ecs) //! remove from there at some point.
 
 		const { layerManager } = await import('@managers/LayerManager/LayerManager.js')
 		loadedManagers.set('LayerManager', layerManager)
